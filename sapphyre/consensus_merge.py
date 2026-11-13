@@ -13,7 +13,7 @@ from shutil import rmtree
 import wrap_rocks
 from msgspec import Struct
 from needletail import parse_fastx_file, parse_fastx_string
-from sapphyre_tools import NtBatchScanner, bio_revcomp, find_index_pair, get_overlap
+from sapphyre_tools import NtBatchScanner, bio_revcomp, find_index_pair, get_overlap, translate
 from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand_input_taxa, sequence_region, set_taxa_log, stage_outcome
 from .utils.checkpoint import FlatFolder, ensure_available, seal
 
@@ -40,6 +40,10 @@ ROWEND_MORE = 20
 ROWEND_MIN_READS = 3
 ROWEND_AGREE = 0.7
 ROWEND_DONOR = re.compile(r"GT[AG]AG")
+# Read-edge trim: a read's bases within ROWEND_EDGE of its raw ends do not vote. A base that no read holds that far
+# in is masked to N; one that such reads exist for but none of them carries becomes their majority. Short-insert
+# libraries put wrong bases and short intron overhangs on read edges, often where no read runs past the row end.
+ROWEND_EDGE = 5
 READ_BATCH = 500_000
 
 
@@ -114,34 +118,40 @@ def _rowend_majority(conts, n):
 
 
 def fix_row_ends(row, group, raw_reads):
-    """The row with its end intron bases removed and single-read edge bases that disagree with the genome masked.
+    """The row with its end intron bases removed, single-read edge bases that disagree with the genome masked, and
+    bases held only near read edges masked or replaced (read-edge trim).
 
     Returns (row, codon indices to remove from the aa row, [(action, codon index, bases)]).
     """
     cols = [i for i, x in enumerate(row) if x != "-"]
     n = len(cols)
-    if n < 2 * ROWEND_WIN + ROWEND_MORE or not raw_reads:
+    if not n or not raw_reads:
         return row, set(), []
-    # only reads covering the first or last ROWEND_WIN columns enter the genome windows and depths below
-    ends = cols[:ROWEND_WIN] + cols[n - ROWEND_WIN:]
-    placed = []
+    placed, everyone = [], []  # placed: reads on their raw read; everyone: (sequence, raw read or None, offset)
     for node in group:
         q = node.sequence
-        if not any(len(q) > c and q[c] != "-" for c in ends):
-            continue
         rid = _read_id(node.node)
         r0 = raw_reads.get(rid) if rid is not None else None
-        if not r0:
-            continue
-        r0 = (r0.decode() if isinstance(r0, bytes) else r0).upper()
-        part = q.replace("-", "")
-        for o in (r0, bio_revcomp(r0)):
-            p = o.find(part)
-            if p >= 0:
-                placed.append((node.sequence, o, p))
-                break
+        hit = None
+        if r0:
+            r0 = (r0.decode() if isinstance(r0, bytes) else r0).upper()
+            part = q.replace("-", "")
+            for o in (r0, bio_revcomp(r0)):
+                p = o.find(part)
+                if p >= 0:
+                    hit = (q, o, p)
+                    break
+        everyone.append(hit or (q, None, 0))
+        if hit:
+            placed.append(hit)
+    edge = _edge_trim(row, everyone)
+    if n < 2 * ROWEND_WIN + ROWEND_MORE or not placed:
+        return _apply_row_fixes(row, set(), set(), edge)
+    # only reads covering the first or last ROWEND_WIN columns enter the genome windows and depths below
+    ends = cols[:ROWEND_WIN] + cols[n - ROWEND_WIN:]
+    placed = [x for x in placed if any(len(x[0]) > c and x[0][c] != "-" for c in ends)]
     if not placed:
-        return row, set(), []
+        return _apply_row_fixes(row, set(), set(), edge)
 
     def depth(c):
         return sum(1 for q, _, _ in placed if len(q) > c and q[c] != "-")
@@ -175,7 +185,37 @@ def fix_row_ends(row, group, raw_reads):
             c = cols[j]
             if depth(c) == 1 and g[len(g) - ROWEND_WIN + j] != row[c]:
                 mask.add(c)
-    if not cut and not mask:
+    return _apply_row_fixes(row, cut, mask, edge)
+
+
+def _edge_trim(row, reads):
+    """Read-edge trim: {column: new base, or N} for row bases that no read holds ROWEND_EDGE or more bases from its
+    raw read's ends. reads: (sequence, raw read or None, offset of the sequence in the raw read); without a raw read
+    the aligned ends count as the read's ends."""
+    inner, covered = defaultdict(Counter), set()
+    for q, o, p in reads:
+        rcols = [c for c, x in enumerate(q) if x != "-"]
+        size = len(o) if o is not None else len(rcols)
+        off = p if o is not None else 0
+        for j, c in enumerate(rcols):
+            b = q[c]
+            if b not in "ACGT":
+                continue
+            covered.add(c)
+            if min(off + j, size - 1 - off - j) >= ROWEND_EDGE:
+                inner[c][b] += 1
+    out = {}
+    for c in covered:
+        b = row[c] if c < len(row) else "-"
+        if b not in "ACGT" or b in inner[c]:
+            continue
+        out[c] = inner[c].most_common(1)[0][0] if inner[c] else "N"
+    return out
+
+
+def _apply_row_fixes(row, cut, mask, edge):
+    """Apply intron cuts, genome masks and read-edge trim to the row. Returns (row, codons to drop, changes)."""
+    if not cut and not mask and not edge:
         return row, set(), []
     out, drop_codons, changes = list(row), set(), []
     for cd in sorted({c // 3 for c in cut}):
@@ -193,6 +233,14 @@ def fix_row_ends(row, group, raw_reads):
     for c in sorted(mask):
         out[c] = "N"
         changes.append(("mask", c // 3, row[c]))
+    for c, b in sorted(edge.items()):
+        if c in cut or c in mask:
+            continue
+        cd = c // 3
+        if b != "N" and any(out[i] not in "ACGT" for i in range(3 * cd, min(3 * cd + 3, len(out))) if i != c):
+            b = "N"  # the residue can only be retranslated from a plain codon, so mask instead of replacing
+        out[c] = b
+        changes.append(("edge mask" if b == "N" else "edge change", cd, f"{row[c]}>{b}"))
     return "".join(out), drop_codons, changes
 
 
@@ -1024,12 +1072,17 @@ class ConsensusMerge:
                 new_seq += "-" * (msa_end - len(new_seq))
                 if self.raw_reads is not None:
                     new_seq, drop_codons, changes = fix_row_ends(new_seq, group, self.raw_reads)
-                    if drop_codons:
+                    recode = {cd for a, cd, _ in changes if a == "edge change"} - drop_codons
+                    if drop_codons or recode:
                         ai = next((k for k, (h, _) in enumerate(aa_out) if h == new_header), None)
                         if ai is not None and len(aa_out[ai][1]) * 3 == len(new_seq):
                             aa_row = list(aa_out[ai][1])
                             for cd in drop_codons:
                                 aa_row[cd] = "-"
+                            for cd in recode:  # a replaced base can change the residue
+                                codon = new_seq[3 * cd:3 * cd + 3]
+                                if all(b in "ACGT" for b in codon):
+                                    aa_row[cd] = translate(codon)
                             aa_out[ai] = (new_header, "".join(aa_row))
                         else:
                             changes.append(("aa row not found", -1, ""))
@@ -1306,7 +1359,9 @@ def do_folder(input_folder, args):
             fh.writelines(f"{g},{h},{a},{cd},{b}\n" for g, h, a, cd, b in rowend_rows)
         logv(f"Row-end fix: {len(rowend_rows)} changes "
              f"({sum(r[2] == 'codon removed' for r in rowend_rows)} codons removed, "
-             f"{sum(r[2] == 'cut to N' for r in rowend_rows)} cut to N, {sum(r[2] == 'mask' for r in rowend_rows)} masked)", level=1)
+             f"{sum(r[2] == 'cut to N' for r in rowend_rows)} cut to N, {sum(r[2] == 'mask' for r in rowend_rows)} masked, "
+             f"{sum(r[2] == 'edge mask' for r in rowend_rows)} read-edge masked, "
+             f"{sum(r[2] == 'edge change' for r in rowend_rows)} read-edge replaced)", level=1)
 
     # In normal mode, do_gene doesn't iterate resolve_clusters, so the cluster CSV is empty.
     # Synthesize it from the loaded resolve_clusters so gene/pseudogene features still get emitted.
