@@ -34,7 +34,8 @@ STAGGER = [(40, 95), (46, 101), (52, 107), (58, 113)]
 def _run(tmp_path, alleles, debug, spans=STAGGER):
     aa_dir, nt_dir = tmp_path / "aa", tmp_path / "nt"
     aa_dir.mkdir(), nt_dir.mkdir()
-    aa_recs, nt_recs = [(f"G1|ref|R{i}|.", REF) for i in range(4)], []
+    # four reference taxa, one row each: resolve gives each taxon one vote
+    aa_recs, nt_recs = [(f"G1|ref{i}|R{i}|.", REF) for i in range(4)], []
 
     def add(full, s, e, name):
         aa = "-" * s + full[s:e] + "-" * (N - e)
