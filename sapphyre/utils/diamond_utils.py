@@ -8,10 +8,7 @@ from io import BytesIO
 from os import chmod, fstat, listdir, makedirs, path, remove, replace as os_replace, sendfile, sep, stat
 import shutil
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
 from multiprocessing import get_context
-import re
-import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import BoundedSemaphore
 
@@ -1427,21 +1424,6 @@ def select_hits(df, target_to_taxon, gene_taxons, *, genome, debug):
     return output, multi_kicks, log_lines
 
 
-@cache
-def _diamond_has_dedup_frames() -> bool:
-    """True if DIAMOND is 2.2.9+ (has --dedup-frames); warns once otherwise."""
-    try:
-        out = subprocess.run(["diamond", "version"], capture_output=True, text=True).stdout
-    except OSError:
-        return False
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out)
-    if m and tuple(map(int, m.groups())) >= (2, 2, 9):
-        return True
-    found = m.group(0) if m else "unknown"
-    logv(f"WARNING: DIAMOND {found} has no --dedup-frames (needs 2.2.9+); running without it.", level=0)
-    return False
-
-
 def _run_diamond(
     diamond_db_path: str,
     input_file_name: str,
@@ -1454,11 +1436,9 @@ def _run_diamond(
     verbose: int,
     table: int = 1,
     min_orf: int = 30,
-    dedup_frames: bool = False,
 ) -> str:
     """Run diamond blastx and return the (possibly .gz) output path."""
     quiet_flag = ["--quiet"] if verbose == 0 else []
-    dedup_flag = ["--dedup-frames"] if dedup_frames and _diamond_has_dedup_frames() else []
 
     if sensitivity in {"more", "very", "mid", "ultra"}:
         sensitivity += "-sensitive"
@@ -1483,7 +1463,6 @@ def _run_diamond(
         "--max-hsps", "0",
         "--query-gencode", str(table),
         "-p", str(num_threads),
-        *dedup_flag,
     ]
 
     run_tool(cmd, "Diamond")
