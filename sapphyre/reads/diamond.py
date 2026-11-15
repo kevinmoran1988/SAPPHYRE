@@ -507,7 +507,7 @@ def _run_and_load_diamond(
         out_path = _run_diamond(
             diamond_db_path, input_file.name, out_path,
             sensitivity, precise_diamond_threshold, top_amount,
-            num_threads, gfm, verbose, table, min_orf,
+            num_threads, gfm, verbose, table, min_orf, dedup_frames=True,
         )
 
     log_step("Diamond completed successfully.", "Reading file to memory", lap=True, elapsed=True)
