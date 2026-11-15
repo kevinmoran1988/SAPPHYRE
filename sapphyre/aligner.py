@@ -1,5 +1,6 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from multiprocessing import Pool
+from operator import ne
 from os import listdir, makedirs, path, unlink
 import pickle
 import re
@@ -32,6 +33,10 @@ from sapphyre_tools import (
     delete_empty_columns_pairs as delete_empty_columns,
     is_low_complexity_nt,
 )
+try:
+    from sapphyre_tools import shake_contigs
+except ImportError:  # older sapphyre_tools: _build_contigs_python below
+    shake_contigs = None
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +293,270 @@ def _lay_out(merged_refs, placed):
 
     out = [(h, ref_row(s)) for h, s in merged_refs]
     out += [(h, candidate_row(put, ins)) for h, put, ins in layouts]
+    return out
+
+
+SHAKE_SEED = 6  # residues of exact match that propose an overlap
+SHAKE_MIN_OVERLAP = 12  # residues a read must share with a contig to join it (a shorter read: all of it)
+SHAKE_MISMATCH_RATE = 0.15  # differences allowed over that overlap (at least 2): variants, errors, alleles
+SHAKE_PARTNERS = 3  # links a read needs from the reads sharing the most seeds with it
+SHAKE_SEED_SAMPLE = 20  # reads looked up per seed when finding partners
+SHAKE_EDGE_MISMATCH_RATE = 0.05  # differences allowed on a read-to-read link (at least 2); tight so chains cannot drift
+SHAKE_STRAY_RESIDUES = 3  # an end block this short carries no alignment signal of its own
+SHAKE_STRAY_GAP = 10  # columns that must separate it from the rest of the contig to count as stray
+
+
+def _pull_stray_ends(cols):
+    """bathalign can put the last 1-3 residues of a contig far from the rest, in columns nothing
+    supports. Move such an end block next to its neighbours, repeatedly, so chained strays collapse."""
+    cols = list(cols)
+    n = len(cols)
+    if n <= 2 * SHAKE_STRAY_RESIDUES:
+        return cols
+    moved = True
+    while moved:
+        moved = False
+        for k in range(1, SHAKE_STRAY_RESIDUES + 1):  # left end: block cols[:k]
+            if cols[k] - cols[k - 1] - 1 > SHAKE_STRAY_GAP and all(cols[i + 1] - cols[i] == 1 for i in range(k - 1)):
+                cols[:k] = range(cols[k] - k, cols[k])
+                moved = True
+                break
+        for k in range(1, SHAKE_STRAY_RESIDUES + 1):  # right end: block cols[n-k:]
+            if cols[n - k] - cols[n - k - 1] - 1 > SHAKE_STRAY_GAP and all(cols[i + 1] - cols[i] == 1 for i in range(n - k, n - 1)):
+                cols[n - k:] = range(cols[n - k - 1] + 1, cols[n - k - 1] + 1 + k)
+                moved = True
+                break
+    return cols
+
+
+def _build_contigs(reads):
+    """Shake reads into contigs: the Rust version when sapphyre_tools has it, else the Python one;
+    both give the same contigs and placements."""
+    if shake_contigs is None:
+        return _build_contigs_python(reads)
+    contigs, at = shake_contigs([u for _, u in reads], SHAKE_SEED, SHAKE_MIN_OVERLAP, SHAKE_MISMATCH_RATE,
+                                SHAKE_EDGE_MISMATCH_RATE, SHAKE_PARTNERS, SHAKE_SEED_SAMPLE)
+    return contigs, {rid: p for (rid, _), p in zip(reads, at)}
+
+
+def _build_contigs_python(reads):
+    """Shake reads of one sample into contigs by sequence overlap.
+
+    Reads vouch for each other: each distinct read is linked to the few reads sharing the most
+    seeds with it when they overlap by >= SHAKE_MIN_OVERLAP residues (or the shorter read's whole
+    length) with <= max(2, SHAKE_EDGE_MISMATCH_RATE) differences. A union-find with offsets turns
+    the links into contigs and read positions; a link that contradicts positions already set is
+    dropped. Then a contig that overlaps a longer contig with <= max(2, SHAKE_MISMATCH_RATE)
+    differences takes its coordinates (allele copies share one layout), until nothing moves.
+    Returns (contig sequences, {read: (contig, offset)})."""
+    S, MIN, RATE = SHAKE_SEED, SHAKE_MIN_OVERLAP, SHAKE_MISMATCH_RATE
+    by_seq = defaultdict(list)
+    for rid, u in reads:
+        by_seq[u].append(rid)
+    seqs_r = sorted(by_seq, key=len, reverse=True)
+    n = len(seqs_r)
+    seeds = defaultdict(list)
+    for r, u in enumerate(seqs_r):
+        for i in range(len(u) - S + 1):
+            seeds[u[i:i + S]].append((r, i))
+
+    parent = list(range(n))
+    off = [0] * n  # position of a read's start relative to its parent's start
+
+    def find(x):
+        path = []
+        while parent[x] != x:
+            path.append(x)
+            x = parent[x]
+        acc = 0
+        for y in reversed(path):  # compress: point every read on the path straight at the root
+            acc += off[y]
+            off[y] = acc
+            parent[y] = x
+        return x
+
+    def position(x):
+        root = find(x)
+        return root, (off[x] if x != root else 0)
+
+    def mismatches(u, v, d):
+        lo, hi = max(0, -d), min(len(u), len(v) - d)
+        return hi - lo, sum(map(ne, u[lo:hi], v[lo + d:hi + d]))
+
+    for a, u in enumerate(seqs_r):
+        hits = Counter()
+        for i in range(0, len(u) - S + 1, 3):
+            for b, j in seeds[u[i:i + S]][:SHAKE_SEED_SAMPLE]:  # longest reads first: the best vouchers
+                if b != a:
+                    hits[(b, j - i)] += 1
+        links = 0
+        for (b, d), _ in hits.most_common():
+            if links >= SHAKE_PARTNERS:
+                break
+            v = seqs_r[b]
+            olap, mm = mismatches(u, v, d)
+            if olap < min(MIN, len(u), len(v)) or mm > max(2, int(SHAKE_EDGE_MISMATCH_RATE * olap)):
+                continue
+            ra, pa = position(a)
+            rb, pb = position(b)
+            # seed u[i] == v[i + d], so v starts d residues before u
+            if ra == rb:
+                links += pb == pa - d  # already vouched for at the same offset
+                continue
+            parent[rb] = ra
+            off[rb] = pa - d - pb
+            links += 1
+
+    groups = defaultdict(list)
+    for r in range(n):
+        root, pos = position(r)
+        groups[root].append((r, pos))
+    contigs, place = [], {}
+    for members in groups.values():
+        lo = min(p for _, p in members)
+        length = max(p - lo + len(seqs_r[r]) for r, p in members)
+        counts = [Counter() for _ in range(length)]
+        for r, p in members:
+            w = len(by_seq[seqs_r[r]])
+            for i, ch in enumerate(seqs_r[r]):
+                counts[p - lo + i][ch] += w
+        ci = len(contigs)
+        contigs.append("".join(c.most_common(1)[0][0] for c in counts))
+        for r, p in members:
+            for rid in by_seq[seqs_r[r]]:
+                place[rid] = (ci, p - lo)
+    members = defaultdict(list)
+    for rid, (ci, _) in place.items():
+        members[ci].append(rid)
+
+    def fit(u, cons, offs):
+        best = None
+        for d, _ in offs.most_common(3):
+            lo, hi = max(0, -d), min(len(u), len(cons) - d)
+            m = hi - lo
+            if m < min(MIN, len(u)):
+                continue
+            mm = sum(map(ne, u[lo:hi], cons[lo + d:hi + d]))
+            if mm <= max(2, int(RATE * m)) and (best is None or (mm, -m) < (best[1], -best[2])):
+                best = (d, mm, m)
+        return best
+
+    # Contig level: smallest first, a contig that fits a longer root contig moves into its
+    # coordinates. One shared seed index finds candidates; passes repeat until nothing moves.
+    seqs = list(contigs)
+    parent = list(range(len(seqs)))
+    owner = defaultdict(set)
+    seed_at = defaultdict(dict)  # seed -> {contig: positions}
+
+    def cindex(b, add=True):
+        t = seqs[b]
+        for i in range(len(t) - S + 1):
+            k = t[i:i + S]
+            if add:
+                seed_at[k].setdefault(b, []).append(i)
+                owner[k].add(b)
+            else:
+                seed_at[k].pop(b, None)
+
+    for b in range(len(seqs)):
+        cindex(b)
+    # a contig that found no fit is checked again only when it or a candidate has grown since
+    stamp = 0
+    grown = [0] * len(seqs)
+    checked = [-1] * len(seqs)
+    changed = True
+    while changed:
+        changed = False
+        for a in sorted((i for i in range(len(seqs)) if parent[i] == i), key=lambda i: len(seqs[i])):
+            if parent[a] != a:
+                continue
+            u = seqs[a]
+            useeds = [u[i:i + S] for i in range(len(u) - S + 1)]
+            cand = set().union(*(owner.get(k, ()) for k in useeds)) if useeds else set()
+            if grown[a] <= checked[a] and all(grown[b] <= checked[a] for b in cand):
+                continue
+            checked[a] = stamp
+            # offsets to every candidate from one pass over u's seeds
+            offs, ok = {}, {}
+            for i, k in enumerate(useeds):
+                for b, js in seed_at.get(k, {}).items():
+                    if b not in ok:
+                        ok[b] = b != a and parent[b] == b and len(seqs[b]) >= len(u)
+                    if ok[b]:
+                        c = offs.get(b)
+                        if c is None:
+                            c = offs[b] = Counter()
+                        for j in js:
+                            c[j - i] += 1
+            best = None
+            for b in sorted(cand):  # equal fits: the lowest contig index wins
+                if b == a or parent[b] != b or len(seqs[b]) < len(u):
+                    continue
+                got = fit(u, seqs[b], offs[b])
+                if got and (best is None or (got[1], -got[2]) < (best[2], -best[3])):
+                    best = (b, *got)
+            if not best:
+                continue
+            stamp += 1
+            b, d = best[0], best[1]
+            left = max(0, -d)
+            right = max(0, d + len(u) - len(seqs[b]))
+            if left or right:
+                cindex(b, False)
+                seqs[b] = u[:left] + seqs[b] + (u[len(u) - right:] if right else "")
+                cindex(b)
+                grown[b] = stamp
+                for r in members[b]:
+                    place[r] = (b, place[r][1] + left)
+                d += left
+            for r in members[a]:
+                place[r] = (b, place[r][1] + d)
+            members[b].extend(members.pop(a))
+            parent[a] = b
+            cindex(a, False)
+            changed = True
+    keep = [i for i in range(len(seqs)) if parent[i] == i]
+    new = {k: n for n, k in enumerate(keep)}
+    return [seqs[i] for i in keep], {r: (new[cc], o) for r, (cc, o) in place.items()}
+
+
+def _shake_reads(records, tmpdir, gene, taxa):
+    """Give reads that share sequence the same columns: shake them into contigs (_build_contigs),
+    place each contig once against the references with bathalign, and lay every read out in its
+    contig's columns. A contig is long, so bathalign sees sequence on both sides of an indel that a
+    read alone may end at. Residues are never added or removed; a read whose contig cannot be laid
+    out keeps its own row."""
+    refs = [(h, s) for h, s in records if h.endswith(".")]
+    reads = [(h, s.replace("-", "")) for h, s in records if not h.endswith(".")]
+    if not refs or len(reads) < 2:
+        return records
+    width = len(refs[0][1])
+    keep = [i for i in range(width) if any(s[i] != "-" for _, s in refs)]
+    refs_in = [(h, "".join(s[i] for i in keep)) for h, s in refs]
+    contigs, place = _build_contigs(reads)
+    aligned = dict(hmm_align([(f"__contig{i}", c) for i, c in enumerate(contigs)], refs_in, tmpdir,
+                             f"{gene}_shake", taxa))
+    if not all(h in aligned for h, _ in refs_in):
+        return records
+    ccols = {}
+    for i, c in enumerate(contigs):
+        row = aligned.get(f"__contig{i}")
+        cols = [k for k, ch in enumerate(row) if ch != "-"] if row else []
+        if len(cols) == len(c):
+            ccols[i] = _pull_stray_ends(cols)
+    new_width = len(aligned[refs_in[0][0]])
+    out = [(h, aligned[h]) for h, _ in refs_in]
+    for h, s in records:
+        if h.endswith("."):
+            continue
+        u = s.replace("-", "")
+        ci, o = place[h]
+        if ci not in ccols:
+            return records
+        row = ["-"] * new_width
+        for k, ch in zip(ccols[ci][o:o + len(u)], u):
+            row[k] = ch
+        out.append((h, "".join(row)))
     return out
 
 
@@ -766,6 +1035,9 @@ class Aligner:
         if self.is_second_run:
             exon_split_map = {}
             gff_intron_split_map = {}
+        elif self.gene_finding_mode == "normal" and not self.is_genome:
+            # Reads only, after the culls, so it only moves residues the culls kept.
+            final_records = _shake_reads(final_records, self.tmpdir, gene, self.taxa or None)
 
         # Low-complexity nucleotide scan
         if self.is_genome and nt_records_cache is not None:
