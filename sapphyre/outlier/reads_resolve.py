@@ -894,6 +894,16 @@ def do_gene(
     ref_taxon_variants = Counter(
         header.split("|")[1] for header, _ in raw_aa if header.endswith(".")
     )
+    # The floor was set when every reference row voted. Scale it by what a
+    # column matching every reference scores now against then (both capped),
+    # so it asks for the same agreement; one row per taxon leaves it as is.
+    if ref_taxon_variants:
+        tiebreak_min_score = round(
+            tiebreak_min_score
+            * min(len(ref_taxon_variants), max_score)
+            / min(sum(ref_taxon_variants.values()), max_score),
+            1,
+        )
     for header, sequence in raw_aa:
         if header.endswith("."):
             weight = 1 / ref_taxon_variants[header.split("|")[1]]
