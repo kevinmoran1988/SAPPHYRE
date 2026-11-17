@@ -4,6 +4,7 @@ from decimal import Decimal
 from itertools import combinations, zip_longest
 import math
 import gzip
+import hashlib
 from io import BytesIO
 from os import chmod, fstat, listdir, makedirs, path, remove, replace as os_replace, sendfile, sep, stat
 import shutil
@@ -194,6 +195,7 @@ def top_reference_realign(
     method,
     ref_order=None,
     grouped=False,
+    cache_dir=None,
 ):
     """Select top references for a gene, realign them, and write output.
 
@@ -217,6 +219,7 @@ def top_reference_realign(
         method (Any): Value for method.
         ref_order (list | None): The gene's stored reference order, if any.
         grouped (bool): Split an over-cap gene into reference groups.
+        cache_dir (str | None): Shared top alignment cache, if any.
     Returns:
     -------
         tuple: (gene, chosen taxa, {group gene: headers} or None).
@@ -260,7 +263,7 @@ def top_reference_realign(
 
     if grouped and 0 < top_ref_arg_max < sum(len(s) for _, s in this_ref_seqs):
         return _grouped_top_references(
-            this_ref_seqs, ref_order, top_ref_arg_max, top_path, gene, compress, method,
+            this_ref_seqs, ref_order, top_ref_arg_max, top_path, gene, compress, method, cache_dir,
         )
 
     current_count = 0
@@ -293,11 +296,11 @@ def top_reference_realign(
     if len(out) == 0:
         return gene, top_chosen, None
 
-    _write_top_alignment(out_path, out, compress, method, gene)
+    _write_top_alignment(out_path, out, compress, method, gene, cache_dir)
     return gene, top_chosen, None
 
 
-def _grouped_top_references(ref_to_seq, ref_order, cap, top_path, gene, compress, method):
+def _grouped_top_references(ref_to_seq, ref_order, cap, top_path, gene, compress, method, cache_dir=None):
     """Cut a gene's hit references into groups of at most ``cap`` similar references.
 
     Each group gets its own top file ``iteration1_<gene>_group<k>`` (``<gene>_group<k>``
@@ -322,16 +325,29 @@ def _grouped_top_references(ref_to_seq, ref_order, cap, top_path, gene, compress
         groups[name] = members
         _write_top_alignment(
             path.join(top_path, name + ".aln.fa"), [(h, seq_of[h]) for h in members], compress, method, name,
+            cache_dir,
         )
     base = [h for row in zip_longest(*groups.values()) for h in row if h is not None][:cap]
     _write_top_alignment(
-        path.join(top_path, gene + ".aln.fa"), [(h, seq_of[h]) for h in base], compress, method, gene,
+        path.join(top_path, gene + ".aln.fa"), [(h, seq_of[h]) for h in base], compress, method, gene, cache_dir,
     )
     return gene, list(taxon_of.values()), groups
 
 
-def _write_top_alignment(out_path, out, compress, method, gene):
-    """Align ``out`` and write it, unless the file already holds the same headers."""
+def _top_cache_path(cache_dir, method, out):
+    """Cache file for an alignment of ``out``: keyed on method and the sorted (header, sequence) pairs."""
+    digest = hashlib.sha1(method.encode())
+    for header, seq in sorted(out):
+        digest.update(f">{header}\n{seq}\n".encode())
+    digest = digest.hexdigest()
+    return path.join(cache_dir, digest[:2], digest + ".fa")
+
+
+def _write_top_alignment(out_path, out, compress, method, gene, cache_dir=None):
+    """Align ``out`` and write it, unless the file already holds the same headers.
+
+    With ``cache_dir`` an alignment of the same references is read from the cache, rows in ``out`` order.
+    """
     header_set = set(header for header, _ in out)
 
     if len(out) == 1:
@@ -348,6 +364,14 @@ def _write_top_alignment(out_path, out, compress, method, gene):
         if path.exists(compressed_path):
             if header_set == set(parse_fasta_headers(compressed_path)):
                 return
+
+    cache_path = None
+    if cache_dir:
+        cache_path = _top_cache_path(cache_dir, method, out)
+        if path.exists(cache_path):
+            cached = dict(parse_fasta(cache_path, True))
+            write_fasta(out_path, [(header, cached[header]) for header, _ in out], compress)
+            return
 
     if method == "famsa":
         recs = famsa_align(out)
@@ -371,6 +395,11 @@ def _write_top_alignment(out_path, out, compress, method, gene):
             recs = list(parse_fasta(tmp_result.name, True))
 
     write_fasta(out_path, recs, compress)
+    if cache_path:
+        makedirs(path.dirname(cache_path), exist_ok=True)
+        with NamedTemporaryFile(dir=path.dirname(cache_path), suffix=".tmp", delete=False) as fp:
+            fp.writelines(f">{h}\n{s}\n".encode() for h, s in recs)
+        os_replace(fp.name, cache_path)
 
 
 @log_worker_errors
@@ -1698,6 +1727,9 @@ def _do_top_reference(
     ref_orders = ref_orders or {}
     grouped = args.gene_finding_mode in GROUPED_MODES
     present = set(present_genes)
+    cache_dir = getattr(args, "top_ref_cache", None)
+    if cache_dir:
+        makedirs(cache_dir, exist_ok=True)
     arguments = [
         (
             exclusive_refs,
@@ -1715,6 +1747,7 @@ def _do_top_reference(
             args.align_method,
             ref_orders.get(gene),
             grouped and gene in present,
+            cache_dir,
         )
         for gene, variants in top_genes
     ]

@@ -415,6 +415,12 @@ def diamond_args(par):
         help="Regenerate top reference alignment files.",
     )
     par.add_argument(
+        "--top-ref-cache",
+        type=str,
+        default=None,
+        help="Folder of top reference alignments shared between runs. An identical reference set is aligned once and reused. {DEFAULT: off}",
+    )
+    par.add_argument(
         "-s",
         "--sensitivity",
         choices=["fast", "sensitive", "mid", "more", "very", "ultra"],
