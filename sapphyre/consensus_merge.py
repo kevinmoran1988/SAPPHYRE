@@ -1143,6 +1143,9 @@ def do_folder(input_folder, args):
     # the clusters stage only drops exonfill's records and rows, so its rows still stand
     rows_dir = (path.join(orthoset_root, "outlier", "exonfill", "rows")
                 if is_genome and path.basename(path.dirname(aa_gene_input)) in ("clusters", "exonfill") else None)
+    if rows_dir:
+        # outlier seals exonfill once cluster_consensus has read it; the rows table reads its aa/ and nt/
+        ensure_available(path.join(orthoset_root, "outlier", "exonfill"))
     # read in place, loose or sealed by the exonfill stage (checkpoint.pack_flat)
     rows = _open_rows(rows_dir) if rows_dir and path.isdir(rows_dir) else None
     exact_output = path.join(merge_root, "exact") if rows else None
@@ -1222,8 +1225,6 @@ def do_folder(input_folder, args):
         from .outlier import mxm_label, pseudogene_detect
         from .outlier.exonfill_place import _is_recovered_token
         _exon_dir = path.join(orthoset_root, "outlier", "exonfill")
-        # outlier seals exonfill once cluster_consensus has read it; the checks below still read its aa/ MSAs
-        ensure_available(_exon_dir)
         _exon_gff = path.join(_exon_dir, f"{args.orthoset}_exonfill_coords.gff")
         _exon_aa = path.join(_exon_dir, "aa")
         with open(resolve_csv_path, newline="") as csv_fp:
