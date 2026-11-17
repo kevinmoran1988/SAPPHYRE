@@ -29,6 +29,9 @@ SCREEN_KEY = "get:kraken_screen"
 KICKS = "kraken_kicks.tsv.gz"
 KICKS_JSON = "kraken_kicks.json"
 HUMAN = 9606
+# A chunked run holds the distinct minimizers of its whole input, so taxa share a run up to this many prepare
+# batches (500,000 unique reads each); a larger taxon runs alone.
+CHUNK_RUN_BATCHES = 100
 
 
 def dropped_taxa(taxa, vertebrate=False) -> list[int]:
@@ -111,8 +114,8 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
 
     version = _kraken_version(kraken_bin)
     tax = taxonomy(kraken_db, taxa)
-    # A full-table load is the costly step, so all taxa share one Kraken2 run. A chunked run holds the distinct
-    # minimizers of its whole input, so with chunk_size each taxon gets its own run and memory stays per taxon.
+    # A table load is the costly step, so taxa share Kraken2 runs: all of them with a full load, and with
+    # chunk_size up to CHUNK_RUN_BATCHES per run so the minimizers held stay bounded.
     def run(todo):
         t0 = time.time()
         logv(f"Kraken2 screen: classifying {len(todo)} read taxa in one Kraken2 run ({version}, db {kraken_db}, "
@@ -202,7 +205,14 @@ def classify_taxa(taxa_dirs, kraken_db, taxa, confidence, threads, kraken_bin="k
                 return True
             cur = Taxon(k)
 
-    for group in ([t] for t in todo) if chunk_size else [todo]:
+    groups = [todo]
+    if chunk_size:
+        groups, n = [[]], 0
+        for t in todo:
+            if groups[-1] and n + len(t[2]) > CHUNK_RUN_BATCHES:
+                groups.append([]); n = 0
+            groups[-1].append(t); n += len(t[2])
+    for group in groups:
         if not run(group):
             return False
     return True
