@@ -1649,7 +1649,7 @@ def global_main(args):
         with Pool(args.processes) as pool:
             pool.starmap(apply_gene_global, apply_jobs)
 
-    if not args.skip_foreign_blocks:
+    if getattr(args, "foreign_blocks", False):
         remove_foreign_blocks(args, genes, groups, external)
 
     out_root = args.INPUT[0]
