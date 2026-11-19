@@ -237,6 +237,21 @@ OWN_GROUP_SUPPORT = 0.34
 # so it assembles shallow where the library's real sequence is deep.
 OUTLIER_DEPTH = 0.5
 
+# Share of a library's loci holding a sequence IDENTICAL to another group's read
+# library before the library counts as mixed. Clean libraries sit near 2% (6% at
+# most on a 222-library AHE panel); low-input libraries that took up a plate's
+# DNA run 20-65%. In a mixed library the median depth is itself mostly foreign,
+# so the depth test cannot tell its own sequence apart.
+MIXED_FRACTION = 0.10
+# Inside a mixed library a deep sequence is still foreign when the donor's copy
+# is this much longer and at least as deep: the library holds a fragment of
+# the donor's molecule.
+MIXED_LENGTH_RATIO = 1.5
+# Identity the length rule needs. Plate carryover is the donor's own molecule
+# (median 100%); a sister species mislabelled into another group sits near
+# 99.3% with a third of loci exact, and must not be removed on length alone.
+MIXED_IDENTITY = 99.5
+
 # Inside a pair pass 1 called contamination, a shallow sequence need not be the
 # same molecule as its donor. Carryover from a relative of the donor sits just
 # under IDENTICAL. Keep this at or above OWN_GROUP_IDENTITY, the floor of the
@@ -705,6 +720,8 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
     paired = defaultdict(float)
     donor = {}
     paired_donor = {}
+    mixed_taxa = set()
+    longer = {}
     for line in _read_strong_hits(blast_path):
         cols = line.rstrip("\n").split("\t")
         if len(cols) < 7 or cols[0] == cols[1]:
@@ -746,6 +763,18 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
                 if identity > other[header]:
                     other[header] = identity
                     donor[header] = (mine, theirs)
+                their_depth = _seq_depth(theirs[0])
+                if identity >= IDENTICAL and their_depth is not None:
+                    my_depth = _seq_depth(header)
+                    if my_depth is not None:
+                        mixed_taxa.add(mine[1])
+                        if (
+                            identity >= MIXED_IDENTITY
+                            and theirs[2] >= MIXED_LENGTH_RATIO * mine[2]
+                            and their_depth >= my_depth
+                            and identity > longer.get(header, (0,))[0]
+                        ):
+                            longer[header] = (identity, mine, theirs)
                 if (
                     identity > paired[header]
                     and frozenset((mine[1], theirs[1])) in _CC_PAIRS
@@ -771,6 +800,7 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
         # any other way.
         if mates > 0 and len(own_support[header]) >= OWN_GROUP_SUPPORT * mates:
             continue
+        rule = "outlier"
         if best_other >= IDENTICAL and not deep:
             mine, theirs = donor[header]
         elif (
@@ -783,6 +813,10 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
             # contaminated, and closer to the donor than to its own group.
             mine, theirs = paired_donor[header]
             best_other = paired[header]
+        elif header in longer:
+            # Kept only if the library turns out to be mixed (_judge_outliers).
+            best_other, mine, theirs = longer[header]
+            rule = "length"
         else:
             continue
         out.append({
@@ -793,7 +827,10 @@ def outlier_gene(gene_file, sources, blast_db_path, groups, depth_floor):
             "identity": best_other,
             "kicked": mine,
             "kept": theirs,
+            "rule": rule,
         })
+    # one marker per library holding an IDENTICAL read-donor sequence here
+    out.extend({"gene": gene_file, "taxa": t, "rule": "mixed_locus"} for t in mixed_taxa)
     return out
 
 
@@ -878,9 +915,19 @@ def _judge_outliers(records, total_by_taxa):
     contaminated contigs at one locus score several times over, and the share
     can pass 1.0.
     """
+    mixed_loci = defaultdict(set)
+    for rec in records:
+        if rec["rule"] == "mixed_locus":
+            mixed_loci[rec["taxa"]].add(rec["gene"])
+    mixed = {
+        taxa: (len(loci), total_by_taxa.get(taxa, 0), len(loci) / total_by_taxa[taxa])
+        for taxa, loci in mixed_loci.items()
+        if total_by_taxa.get(taxa) and len(loci) / total_by_taxa[taxa] >= MIXED_FRACTION
+    }
     by_taxa = defaultdict(list)
     for rec in records:
-        by_taxa[rec["taxa"]].append(rec)
+        if rec["rule"] == "outlier" or (rec["rule"] == "length" and rec["taxa"] in mixed):
+            by_taxa[rec["taxa"]].append(rec)
 
     kicks_by_gene = defaultdict(set)
     taxa_kicks = Counter()
@@ -888,7 +935,9 @@ def _judge_outliers(records, total_by_taxa):
     suspect = []
     for taxa, recs in by_taxa.items():
         total = total_by_taxa.get(taxa, 0)
-        hit_loci = {rec["gene"] for rec in recs}
+        # the mislabel test reads the ordinary outliers only: a mixed library is
+        # foreign at many loci by definition
+        hit_loci = {rec["gene"] for rec in recs if rec["rule"] == "outlier"}
         share = len(hit_loci) / total if total else 0.0
         if share >= MISLABEL_FRACTION:
             suspect.append((taxa, len(hit_loci), total, share))
@@ -897,7 +946,7 @@ def _judge_outliers(records, total_by_taxa):
             kicks_by_gene[rec["gene"]].add(rec["header"])
             taxa_kicks[taxa] += 1
             kick_stats[taxa][rec["donor"]] += 1
-    return kicks_by_gene, taxa_kicks, kick_stats, sorted(suspect, key=lambda x: -x[3])
+    return kicks_by_gene, taxa_kicks, kick_stats, sorted(suspect, key=lambda x: -x[3]), mixed
 
 
 def _outlier_log(records, kicks_by_gene):
@@ -930,12 +979,14 @@ def _outlier_log(records, kicks_by_gene):
     return rows
 
 
-def _summarise_outliers(records, kicks_by_gene, suspect):
+def _summarise_outliers(records, kicks_by_gene, suspect, mixed=None):
     """Console summary of pass 2: what was removed, and what needs a human."""
     kicked = sum(len(v) for v in kicks_by_gene.values())
+    by_length = sum(r["rule"] == "length" and r["header"] in kicks_by_gene.get(r["gene"], ())
+                    for r in records)
     libs = len({r["taxa"] for r in records})
     print(f"\nOutlier sequences: {len(records)} across {libs} libraries; "
-          f"{kicked} removed")
+          f"{kicked} removed, {by_length} of them by the mixed-library length rule")
     flows = Counter((r["taxa"], r["donor"]) for r in records
                     if r["header"] in kicks_by_gene.get(r["gene"], ()))
     for (a, b), n in flows.most_common(10):
@@ -945,6 +996,13 @@ def _summarise_outliers(records, kicks_by_gene, suspect):
               "contaminated; nothing removed:")
         for taxa, n, total, share in suspect[:20]:
             print(f"   {100*share:>5.1f}%  {n}/{total}  {taxa}")
+    if mixed:
+        removed = Counter(r["taxa"] for r in records if r["rule"] == "length"
+                          and r["header"] in kicks_by_gene.get(r["gene"], ()))
+        print(f"\nMixed libraries (>= {100*MIXED_FRACTION:.0f}% of loci hold another group's "
+              "sequence; review them):")
+        for taxa, (n, total, share) in sorted(mixed.items(), key=lambda kv: -kv[1][2]):
+            print(f"   {100*share:>5.1f}%  {n}/{total}  {taxa}  ({removed[taxa]} removed by length)")
 
 
 def _aggregate_pairs(
@@ -1509,12 +1567,13 @@ def main(args):
             ) as pool:
                 records = [r for b in pool.starmap(outlier_gene, out_jobs) for r in b]
 
-        kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
+        kicks_by_gene, taxa_kicks, kick_stats, suspect, mixed = _judge_outliers(
             records, total_by_taxa
         )
+        records = [r for r in records if r["rule"] == "outlier" or (r["rule"] == "length" and r["taxa"] in mixed)]
         filtered_results = _outlier_log(records, kicks_by_gene)
         _summarise(pair_rows)
-        _summarise_outliers(records, kicks_by_gene, suspect)
+        _summarise_outliers(records, kicks_by_gene, suspect, mixed)
 
         # Pass 3 -- apply the decisions.
         apply_jobs = [
@@ -1631,12 +1690,13 @@ def global_main(args):
         ) as pool:
             records = [r for batch in pool.starmap(outlier_gene, out_jobs) for r in batch]
 
-    kicks_by_gene, taxa_kicks, kick_stats, suspect = _judge_outliers(
+    kicks_by_gene, taxa_kicks, kick_stats, suspect, mixed = _judge_outliers(
         records, total_by_taxa
     )
+    records = [r for r in records if r["rule"] == "outlier" or (r["rule"] == "length" and r["taxa"] in mixed)]
     filtered_results = _outlier_log(records, kicks_by_gene)
     _summarise(pair_rows)
-    _summarise_outliers(records, kicks_by_gene, suspect)
+    _summarise_outliers(records, kicks_by_gene, suspect, mixed)
 
     apply_jobs = [
         (gene, args.INPUT, kicks_by_gene.get(gene, frozenset()), args.compress)
