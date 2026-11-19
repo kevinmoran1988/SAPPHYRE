@@ -12,7 +12,7 @@ from statistics import median
 from msgspec import Struct
 from math import isnan as scalar_isnan
 from random import Random
-from numpy import float16, isnan, nan
+from numpy import float16, isnan, nan, quantile
 from sapphyre_tools import (
     blosum62_candidate_to_reference,
     blosum62_distance,
@@ -36,6 +36,13 @@ MIN_CALIBRATION_WINDOWS = 50
 
 # Scales a median absolute deviation to a normal standard deviation.
 MAD_TO_SIGMA = 1.4826
+
+# A clean spread of fence residuals has (median - q25) / (q25 - q05) near 0.7. Above SKEW_LIMIT the median has been
+# pulled up by junk (most of the library far from its own references), and the fence is anchored on the lower quartile:
+# q25 + LOWER_ANCHOR * (q25 - q05), which equals median + 3 sigma on a normal spread. Needs SKEW_MIN_WINDOWS windows.
+SKEW_LIMIT = 2.0
+SKEW_MIN_WINDOWS = 500
+LOWER_ANCHOR = (0.6745 + 3.0) / (1.6449 - 0.6745)
 
 
 class Record(Struct):
@@ -322,6 +329,11 @@ def calibrate_fence(samples, k):
     residuals = [y - (intercept + slope * x) for x, y in usable]
     centre = median(residuals)
     spread = median([abs(residual - centre) for residual in residuals])
+    if len(residuals) >= SKEW_MIN_WINDOWS:
+        q05, q25 = quantile(residuals, [0.05, 0.25])
+        if q25 > q05 and (centre - q25) / (q25 - q05) > SKEW_LIMIT:
+            # Junk is past half the windows, so the median sits in it: anchor on the lower quartile instead.
+            return intercept, slope, float(q25 + LOWER_ANCHOR * (q25 - q05))
     return intercept, slope, centre + k * MAD_TO_SIGMA * spread
 
 
