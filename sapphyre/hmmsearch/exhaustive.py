@@ -28,7 +28,7 @@ from ..utils.common import (
 )
 from ..utils.hmmsearch_utils import *
 from ..genomic.diamond import ReporterHit as Hit
-from ..utils.bhmm_cache import cache_dir
+from ..utils.bhmm_cache import cache_dir, prepare as prepare_bhmm
 from ..utils.checkpoint import ensure_flat_available
 
 
@@ -554,7 +554,7 @@ def main(args):
         ensure_flat_available(hmm_output_folder)
     if not path.exists(hmm_output_folder):
         makedirs(hmm_output_folder, exist_ok=True)
-    ensure_flat_available(cache_dir(orthoset_root))
+    prepare_bhmm(cache_dir(orthoset_root), getattr(args, "bhmm_cache", None))
 
     aln_ref_location = top_dir(input_folder, args.orthoset)
     ensure_flat_available(aln_ref_location)

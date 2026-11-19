@@ -344,6 +344,9 @@ def clear_seal(folder):
 
 _FLAT_TAR_NAME = ".checkpoint.tar"
 FLAT_FOLDERS = ("hmmsearch", "top", "bhmm")
+# A flat folder holding this file links its entries to a shared cache
+# (bhmm_cache, --bhmm-cache); it is never sealed, since a tar would copy them.
+SHARED_MARKER = ".shared_cache"
 
 
 def _flat_tar_path(folder):
@@ -365,6 +368,8 @@ def seal_flat(folder):
     """
     folder = str(folder)
     if not os.path.isdir(folder) or os.listdir(folder) == [_FLAT_TAR_NAME]:
+        return
+    if os.path.isfile(os.path.join(folder, SHARED_MARKER)):
         return
 
     # A tar left by an interrupted seal holds entries already removed from the

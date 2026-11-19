@@ -565,6 +565,17 @@ def _scratch_slug(gene, taxa):
     return "".join(c for c in f"{taxa or ''}{gene or ''}" if c.isalnum() or c in "_-.")
 
 
+def _in_top_order(aligned, top_rank):
+    """Reference rows put back in top/ order, in the slots references held. The cached template is
+    sorted by name (bhmm_cache) so libraries can share its model; later stages read reference order
+    as the library's ranking."""
+    refs = sorted((r for r in aligned if r[0] in top_rank), key=lambda r: top_rank[r[0]])
+    if not refs:
+        return aligned
+    it = iter(refs)
+    return [next(it) if r[0] in top_rank else r for r in aligned]
+
+
 def _group_rows(recs, candidates, merged_headers, target_dict, tmpdir, tag, cached=None):
     """(reference headers, cased rows) of one reference file's own profile alignment of the
     candidates, or None when none of its references is in the merged set. cached is the file's
@@ -1423,6 +1434,7 @@ class Aligner:
                 references = merged_refs
             elif cached:
                 cached_template, cached_model = cached
+                top_rank = {h.split(" ", 1)[0]: i for i, (h, _) in enumerate(references)}
                 references = list(parse_fasta(cached_template, True))
             elif force_realign or not _references_are_aligned(references):
                 # Align references with FAMSA if they aren't already aligned.
@@ -1450,6 +1462,8 @@ class Aligner:
                     cached_model,
                     cached_template,
                 )
+                if cached_template:
+                    aligned_sequences = _in_top_order(aligned_sequences, top_rank)
         finally:
             for scratch_path in scratch:
                 unlink(scratch_path)

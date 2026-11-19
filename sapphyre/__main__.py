@@ -3058,6 +3058,15 @@ def main():
         "bhmm folders are always tarred. {DEFAULT: archiving off}",
     )
     parser.add_argument(
+        "--bhmm-cache",
+        dest="bhmm_cache",
+        type=str,
+        default=None,
+        help="Folder of BATH profiles shared between runs. A profile built from the same references "
+        "is stored once there, and each run's bhmm folder holds hard links to it (copies across "
+        "filesystems). A profile no run links to any more has a link count of 1. {DEFAULT: off}",
+    )
+    parser.add_argument(
         "-gfm",
         "--gene-finding-mode",
         type=str,
