@@ -281,6 +281,9 @@ def top_reference_realign(
         top_chosen = []
         for header, seq in source:
             header = header.split(" ", 1)[0]
+            # Exclusive refs never enter an alignment, fallback included.
+            if header in exclusive_refs:
+                continue
             key = f"{gene}|{header}"
             taxon = target_to_taxon_get(header) or target_to_taxon_get(key)
             if not taxon:

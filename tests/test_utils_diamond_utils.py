@@ -150,6 +150,19 @@ def test_a_gene_under_the_cap_or_not_grouped_keeps_one_top_file(monkeypatch, tmp
     assert sorted(p.name for p in top.iterdir()) == ["g.aln.fa"]
 
 
+def test_the_min_fallback_still_leaves_out_exclusive_refs(monkeypatch, tmp_path):
+    from sapphyre.utils.diamond_utils import top_reference_realign
+
+    refs, target_to_taxon, top = _top_refs(monkeypatch, tmp_path, 3)
+    # Only r0 has a hit, under the minimum of 2: the fallback takes every
+    # reference of the gene except the exclusive one.
+    _, picked, _ = top_reference_realign(
+        {"r2"}, False, str(tmp_path), ".fa", {}, target_to_taxon, ["r0"],
+        str(top), "g", 2, 10, 500, "famsa",
+    )
+    assert picked == ["r0", "r1"]
+    assert _headers(top / "g.aln.fa") == ["r0", "r1"]
+
 def test_hits_split_into_group_genes_seeded_per_locus():
     from sapphyre.genomic.diamond import _group_reference_entries, _split_into_groups
     from sapphyre.utils.diamond_utils import Hit
