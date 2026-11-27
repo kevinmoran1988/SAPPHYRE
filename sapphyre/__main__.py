@@ -1636,6 +1636,11 @@ def subcmd_finalize(subparsers):
         help="Keep isoforms tagged truncated or repeat_copy by pseudogene detection (by default they are dropped).",
     )
     par.add_argument(
+        "--collapse-isoforms",
+        action="store_true",
+        help="Keep only the best isoform of each gene copy per taxa (by default every coding path is kept).",
+    )
+    par.add_argument(
         "-ct",
         "--count",
         action="store_true",
