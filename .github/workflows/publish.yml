@@ -1,0 +1,76 @@
+name: publish
+
+# Publishes sapphyre to PyPI when a GitHub release is published.
+#
+# Uses PyPI trusted publishing (OpenID Connect): no API token is stored in the
+# repository. PyPI must list this repository, this workflow file (publish.yml)
+# and the environment "pypi" as a trusted publisher of the sapphyre project.
+#
+# To release: bump sapphyre/__init__.py, push, tag the commit vX.Y.Z, then
+# publish a GitHub release for that tag. The tag must match the version.
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: test and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . pytest
+          pytest -q tests
+
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(python -c "import sapphyre; print(sapphyre.__version__)")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match sapphyre.__version__ ${version}"
+            exit 1
+          fi
+
+      - name: Build wheel and source distribution
+        run: |
+          python -m pip install build twine
+          python -m build
+          twine check dist/*
+
+      - name: Store the distributions
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    name: upload to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/sapphyre/
+    permissions:
+      id-token: write
+    steps:
+      - name: Fetch the distributions
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
