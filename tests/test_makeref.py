@@ -218,3 +218,31 @@ def test_rebuild_keeps_nothing_of_a_dropped_gene(tmp_path, monkeypatch):
         assert db.get_bytes("getcore:g1") is not None and db.get_bytes("getcore:g2") is None
     finally:
         db.close()
+
+
+def test_orthodb_ids_keep_their_taxon_with_or_without_a_gene_prefix():
+    from collections import Counter
+
+    from sapphyre.makeref import _parse_one_record
+
+    class _Subset:
+        def __init__(self):
+            self.seqs = []
+
+        def add_sequence(self, seq):
+            self.seqs.append(seq)
+
+    subset = _Subset()
+    for desc in (
+        "5951at33208_10020_0:001a48",  # gene prefix
+        "7460_0:001a48",  # plain v10 id
+        "10090:000517",  # v9 with isoform
+    ):
+        _parse_one_record(
+            desc, "MKV", "5951at33208.fa", False, set(), Counter(), set(), subset, set(),
+        )
+    assert [(s.header, s.taxon) for s in subset.seqs] == [
+        ("10020_0:001a48", "10020_0"),
+        ("7460_0:001a48", "7460_0"),
+        ("10090:000517", "10090"),
+    ]

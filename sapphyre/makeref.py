@@ -1119,15 +1119,19 @@ def _parse_one_record(
         # Default (v9): gene from filename
         #   >TAXID:ISOFORM  e.g. 10090:000517  -> taxon=10090
         #   >TAXID           e.g. 10090         -> taxon=10090 (no isoform)
-        # v10: detected by underscore before the colon
-        #   >GENE_TAXID_COPY:ISOFORM  e.g. 5951at33208_10020_0:001a48
+        # v10: OrthoDB ids are TAXID_COPY:ISOFORM, e.g. 10020_0:001a48,
+        #   sometimes with a gene prefix: 5951at33208_10020_0:001a48
         #   strip gene prefix -> taxon=10020_0, header=10020_0:001a48
+        #   An id with one underscore has no prefix and is the taxon as is.
         if ":" in header:
             seq_id, isoform = header.split(":", 1)
-            if "_" in seq_id:
-                # v10: strip gene prefix
+            if seq_id.startswith(f"{gene}_") or seq_id.count("_") >= 2:
+                # v10 with gene prefix: strip it
                 taxid = seq_id.split("_", 1)[1]
                 header = f"{taxid}:{isoform}"
+            elif "_" in seq_id:
+                # v10 without prefix
+                taxid = seq_id
             else:
                 # v9 with isoform
                 taxid = seq_id
