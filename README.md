@@ -1,140 +1,107 @@
-# sapphyre
+<div align="center">
 
-Sapphyre is an assembly-less solution for processing high-throughput sequencing reads for phylogenetics.
+<h1>SAPPHYRE</h1>
 
-## Requirements
+<p><b>Gene recovery from genome assemblies and unassembled reads, for phylogenomics and comparative genomics</b></p>
 
-### External tools
+<a href="https://pypi.org/project/sapphyre/"><img alt="PyPI" src="https://img.shields.io/pypi/v/sapphyre?color=3775a9"></a>
+<img alt="Python 3.10 to 3.14" src="https://img.shields.io/badge/python-3.10%E2%80%933.14-3776ab">
+<img alt="Linux x86-64 or WSL2" src="https://img.shields.io/badge/platform-Linux%20x86--64%20%7C%20WSL2-555">
+<a href="LICENSE"><img alt="GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-2ea44f"></a>
 
-Required:
+<p>
+<a href="https://github.com/kevinmoran1988/SAPPHYRE/blob/Release/docs/INSTALL.md"><b>Installation</b></a> &nbsp;·&nbsp;
+<a href="https://github.com/kevinmoran1988/SAPPHYRE/blob/Release/docs/USER_GUIDE.md"><b>User Guide</b></a> &nbsp;·&nbsp;
+<a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp;
+<a href="https://github.com/kevinmoran1988/SAPPHYRE/issues"><b>Issues</b></a>
+</p>
 
-| Tool | Install |
-| --- | --- |
-| Diamond 2.1.6+ | <https://github.com/bbuchfink/diamond> |
-| HMMER 3 | `sudo apt install hmmer` |
-| BATH | <https://github.com/TravisWheelerLab/BATH> |
+</div>
 
-Optional:
+<br>
 
-| Tool | Needed for |
-| --- | --- |
-| MAFFT | `--align-method mafft` |
-| Clustal Omega | `--align-method clustal` |
-| SRA Toolkit | `toolset download` on SRA run accessions |
-| BLAST+ | `toolset crosscontam` |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kevinmoran1988/SAPPHYRE/Release/docs/img/pipeline-dark.svg">
+  <img alt="SAPPHYRE pipeline: prepare, diamond, hmmsearch, reporter, align, flexcull, outlier and merge run per taxon; reconcile and finalize combine all taxa into per-gene alignments" src="https://raw.githubusercontent.com/kevinmoran1988/SAPPHYRE/Release/docs/img/pipeline-light.svg" width="100%">
+</picture>
 
-`--align-method` defaults to `famsa`, which needs no external binary.
+SAPPHYRE finds every gene of a reference set (an *orthoset*) in each of your genomes or read libraries, builds a gene model
+or contig for it, and aligns all samples gene by gene into matrices ready for tree building.
 
-### Python
-
-3.10 through 3.14. Dependencies are declared in `pyproject.toml` and installed
-by pip.
+- **Genome assemblies.** Single-copy orthologs by default, or every copy of a multi-copy gene family with `-gfm multi`.
+  Gene models carry their exon structure, alternative coding paths and pseudogene tags, with a cluster table and GFF.
+- **Unassembled reads.** Short-read libraries are trimmed, searched and assembled gene by gene, with no genome assembly.
+- **Sensitive searches.** Translated DIAMOND searches find candidate regions; frameshift-aware BATH profile searches
+  confirm them and recover exons DIAMOND missed.
 
 ## Install
 
-	pip install sapphyre
+```bash
+pip install sapphyre
+```
 
-Linux x86-64 (glibc 2.28+) or WSL2, CPython 3.10-3.14. The external tools above are installed separately.
-See the [Installation Guide](docs/INSTALL.md) and the [User Guide](docs/USER_GUIDE.md).
+Linux x86-64 (glibc 2.28 or newer) or WSL2, with CPython 3.10 to 3.14. Install these programs as well and put them on your
+`PATH`:
 
-## Usage
+| | Program | Get it |
+| :-- | :-- | :-- |
+| **Required** | [DIAMOND](https://github.com/bbuchfink/diamond) 2.1.6+ | `mamba install -c bioconda diamond` |
+| | [BATH](https://github.com/TravisWheelerLab/BATH) 2.0 | [release binary](https://github.com/TravisWheelerLab/BATH/releases) or source build |
+| | [HMMER](http://hmmer.org) 3.4 | `mamba install -c bioconda hmmer` |
+| **Optional** | MAFFT, Clustal Omega, BLAST+, SRA Toolkit, Kraken2 | only for the options that use them |
 
-Generic command line:
+Then check with `sapphyre --version`. The **[Installation Guide](https://github.com/kevinmoran1988/SAPPHYRE/blob/Release/docs/INSTALL.md)** walks through every step.
 
-	sapphyre <global args> <module> <module args> <INPUT>
-	sapphyre -p 32 -v -os Lepidoptera_orthoDB9_extended diamond test_dataset/*.fa
+## Quick start
 
-Pipeline order:
+From a folder that holds `input/MyGenomes/` (one FASTA file per genome) and `orthosets/MySet/` (a reference set built with
+`sapphyre makeref`):
 
-	prepare -> diamond -> hmmsearch -> reporter -> align -> flexcull (optional)
-	        -> outlier -> merge -> reconcile -> finalize
+```bash
+# 1. Find and model every gene in every genome
+sapphyre -p 32 -v -os MySet auto input/MyGenomes
 
-Example run, verbose, 16 threads:
+# 2. Combine the genomes gene by gene and align them
+sapphyre -p 32 -v -os MySet reconcile datasets/MyGenomes -out MyGenomes_MySet
 
-	sapphyre -p 6 prepare input/lepidoptera
-	sapphyre -p 16 -v -os Lepidoptera_orthoDB9_extended diamond sapphyre/lepidoptera/*.fa
-	sapphyre -p 16 -v -os Lepidoptera_orthoDB9_extended hmmsearch sapphyre/lepidoptera/*.fa
-	sapphyre -p 16 -v -os Lepidoptera_orthoDB9_extended reporter sapphyre/lepidoptera/*.fa
-	sapphyre -p 8  -v -os Lepidoptera_orthoDB9_extended align sapphyre/lepidoptera/*.fa
-	sapphyre -p 16 -v flexcull sapphyre/lepidoptera/*.fa
-	sapphyre -p 16 -v outlier sapphyre/lepidoptera/*.fa
-	sapphyre -p 16 -v merge sapphyre/lepidoptera/*.fa
+# 3. Filter, rename and package the alignments
+sapphyre -p 8 -v finalize MyGenomes_MySet -ct -r
+```
 
-`auto` wraps the whole sequence, and can start at any stage or read a config file:
+The finished alignments are in `MyGenomes_MySet/Processed/Target/`. Global options (`-p`, `-v`, `-os`, `-gfm`) go before
+the command name; add `-gfm multi` to all three commands for multi-copy gene families. The
+**[User Guide](https://github.com/kevinmoran1988/SAPPHYRE/blob/Release/docs/USER_GUIDE.md)** covers reads, multi-copy families, iteration, building orthosets, output layout and
+troubleshooting.
 
-	sapphyre -p 16 -v -os Lepidoptera_orthoDB9_extended auto input/lepidoptera
+## Commands
 
-Exit status:
+| Command | What it does |
+| :-- | :-- |
+| `auto` | Run the per-taxon pipeline, from any stage (`-s`) and with optional per-stage settings (`-cfg`) |
+| `prepare` · `diamond` · `hmmsearch` · `reporter` · `align` · `flexcull` · `outlier` · `merge` | The per-taxon stages, also runnable one at a time |
+| `reconcile` · `finalize` | Combine all taxa per gene, align, and package the final matrices |
+| `iterate` | Turn recovered copies into extra references for another round (`-gfm multi`) |
+| `makeref` | Build an orthoset from per-gene FASTA, OrthoDB downloads or an Orthograph database |
+| `toolset` | `download` · `taxonomy` · `repack` · `archive` · `kraken-screen` · `crosscontam` · `decontam` · `refine` · `flanks` · `isoform` |
 
-	0   success
-	1   failure
-	2   invalid arguments
-	3   partial failure: some inputs or taxa failed while others completed
-	    (auto, iterate, diamond, hmmsearch, reporter, align, flexcull and merge)
+Every command documents itself: `sapphyre -h`, `sapphyre <command> -h`, `sapphyre toolset <tool> -h`. Exit status is 0 on
+success, 1 on failure, 2 for invalid arguments and 3 when some inputs failed while others completed.
 
-## Modules
+## Development
 
-| Module | Purpose |
-| --- | --- |
-| `prepare` | Loads nucleotide sequence files (`.fa`, `.fas`, `.fasta`, `.fq`, `.fastq`, `.gz`) into a rocksdb database. |
-| `diamond` | Uses Diamond to score sequences against a reference orthoset. |
-| `hmmsearch` | Scores Diamond hits against a profile built from top references. |
-| `reporter` | Trims sequences to the mapped region. Produces AA and NT output. |
-| `align` | Aligns AA sequences against the existing reference alignment. |
-| `flexcull` | Adaptive trimming of the start and end of candidate reads. Optional. |
-| `outlier` | Removes outlier sequences from aligned MSAs prior to contig creation. |
-| `merge` | Generates contigs from overlapping reads using a candidate consensus. |
-| `combine` | Merges AA and NT files across taxa into a single AA/NT pair per gene. |
-| `reconcile` | Multi-taxa MSA wrapper: combines, aligns, and produces final scaffolds. |
-| `finalize` | Finalizes a dataset and prepares it for analysis. |
-| `makeref` | Reference set generation tool. |
-| `iterate` | Converts a dataset into a refset for reprocessing. |
-| `auto` | Runs the pipeline end to end, optionally from a config file or a chosen start stage. |
-| `toolset` | `taxonomy`, `download`, `isoform`, `archive`, `crosscontam`. |
+```bash
+git clone https://github.com/kevinmoran1988/SAPPHYRE && cd SAPPHYRE
+pip install -e . pytest && pytest -q tests   # unit tests need no external tools
+```
 
-## Help
-
-	sapphyre -h
-	sapphyre <module> -h
-	sapphyre toolset <tool> -h
-
-Global flags:
-
-	-p, --processes         Threads used to call processes. {DEFAULT: 1}
-	-v, --verbose           Verbosity level. Repeat for more.
-	-d, --debug             Debug level. Repeat for more.
-	-os, --orthoset         Orthoset name.
-	-oi, --orthoset-input   Path to the orthosets folder.
-	-t, --table             NCBI translation table ID. {DEFAULT: 1}
-	-c, --compress          Write plain fasta; output is gzip-compressed by default.
-	-gfm, --gene-finding-mode
-	                        normal, multi, exonfinder.
-	                        {DEFAULT: normal}
-	--keep-all-mappings     Reads only: keep every mapping of a read. Skips the hmmsearch
-	                        multi-gene filter and the reporter's duplicate removal.
-
-## Tests
-
-	pip install pytest
-	pytest
-
-See `tests/README.md`.
-
-## Development setup
-
-Some dependencies build C/C++ extensions, so a toolchain is needed:
-
-	~$ apt install build-essential
-
-Then:
-
-	~$ python -m venv venv
-	~$ source venv/bin/activate
-	~$ pip install -e .
+Bug reports and questions: <https://github.com/kevinmoran1988/SAPPHYRE/issues>.
 
 ## Credits and licence
 
 Sapphyre is licensed under GPL-3.0-or-later (`LICENSE`).
+
+<details>
+<summary><b>Third-party programs, ported code, data and methods</b></summary>
 
 It uses these programs:
 
@@ -167,3 +134,5 @@ Data, formats and methods:
 - `toolset download` fetches from NCBI Datasets (O'Leary et al. 2024, Scientific Data 11:732) and the Sequence Read Archive (Leinonen, Sugawara & Shumway 2011, Nucleic Acids Research 39:D19-D21)
 - `finalize` counts missing data as Dietz et al. (2023), Methods in Ecology and Evolution 14:543-555
 - Donor splice site frequencies are from Senapathy, Shapiro & Harris (1990), Methods in Enzymology 183:252-278
+
+</details>
