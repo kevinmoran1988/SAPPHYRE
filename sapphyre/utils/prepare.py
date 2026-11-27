@@ -1010,9 +1010,15 @@ def map_taxa_runs(job: PrepareTaxaJob) -> None:
             nt_db,
         )
 
-        # Writes every scaffold's pseq chunks as it goes.
-        for file in job.components:
-            processor.process_as_genomic(file)
+        # Writes every scaffold's pseq chunks as it goes. A malformed file is
+        # skipped, but a genome left with no parsed file fails here instead of
+        # passing on an empty store.
+        parsed = [processor.process_as_genomic(file) for file in job.components]
+        if job.components and not any(parsed):
+            raise ValueError(
+                f"No genome FASTA of {job.formatted_taxa_out} could be parsed: "
+                + ", ".join(str(f) for f in job.components)
+            )
 
         final = processor.final
 

@@ -150,3 +150,17 @@ def test_prepare_writes_2bit_chunks(tmp_path):
     store = PseqStore(db)
     for sid, seq in enumerate(SCAFFOLDS.values()):
         assert store.span(sid, 0, -(-len(seq) // PARENT_CHUNK_SIZE) - 1) == seq
+
+
+def test_prepare_fails_a_genome_with_no_parsable_fasta(tmp_path):
+    from sapphyre.utils.prepare import PrepareTaxaJob, map_taxa_runs
+
+    fa = tmp_path / "in" / "genome.fa"
+    fa.parent.mkdir()
+    fa.write_bytes(b"ACGTACGT\n>s1\nACGTACGT\n")  # data before the first header
+    with pytest.raises(ValueError, match="could be parsed"):
+        map_taxa_runs(PrepareTaxaJob(
+            formatted_taxa_out="genome", components=[fa], secondary_directory=tmp_path / "out",
+            verbose=0, minimum_sequence_length=90, overlap_length=250, rename=True,
+            keep_prepared=False, gene_finding_mode="multi", processes=1,
+            input_type="genomic", force_overwrite=False))
