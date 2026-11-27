@@ -119,6 +119,7 @@ class GeneConfig:
     strip_gaps: bool
     count: bool
     keep_content: bool
+    collapse_isoforms: bool = False
 
 
 
@@ -416,15 +417,20 @@ def _pick_isoform_winner(members, spans):
 
 
 def pick_best_isoforms(aa_content, nt_content):
-    """Drop all-but-best sibling isoforms per (taxon, cluster_base).
+    """Drop all-but-best sibling isoforms per (taxa, cluster_base).
 
     Self-gates on header shape: only triggers when at least one header
     carries a ``clus_`` node field (i.e. combine has rewritten it).
     Non-genome data passes through unchanged.
 
+    Headers are ``gene|ref|taxa|clus_N[_M]``. The group key is the taxa
+    field (parts[2]), which rename_taxon leaves alone; parts[1] is the
+    reference before a rename and a per-row name after it, so keying on it
+    either merged copies of different genomes or never grouped anything.
+
     Returns ``(aa_content, nt_content, dropped_headers)``.
     """
-    groups = defaultdict(list)  # (taxon, base) -> [(header, seq, iso_id), ...]
+    groups = defaultdict(list)  # (taxa, base) -> [(header, seq, iso_id), ...]
     for header, seq in aa_content:
         if header.endswith("."):
             continue
@@ -434,7 +440,7 @@ def pick_best_isoforms(aa_content, nt_content):
         base, iso = _parse_clus_node(parts[3])
         if base is None:
             continue
-        groups[(parts[1], base)].append((header, seq, iso))
+        groups[(parts[2], base)].append((header, seq, iso))
 
     if not groups:
         return aa_content, nt_content, set()
@@ -1227,9 +1233,11 @@ def clean_gene(gene_config: GeneConfig, scan: bool = False):
             nt_content, to_kick, gene_config.is_gfm, renamed_to_original
         )
 
-    aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
-        aa_content, nt_content,
-    )
+    # Opt-in: multi-copy runs keep every coding path by default.
+    if gene_config.collapse_isoforms:
+        aa_content, nt_content, _isoforms_dropped = pick_best_isoforms(
+            aa_content, nt_content,
+        )
 
     if gene_config.localcull:
         aa_content, aa_kicks, cols_to_kick = kick_empty_columns(
@@ -1977,6 +1985,7 @@ def process_folder(args, input_path):
             strip_gaps=args.strip_gaps,
             count=args.count,
             keep_content=bool(args.concat or args.append),
+            collapse_isoforms=getattr(args, "collapse_isoforms", False),
         )
 
         configs.append(this_config)

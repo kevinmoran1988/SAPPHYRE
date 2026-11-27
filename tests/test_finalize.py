@@ -207,3 +207,33 @@ def test_cluster_metadata_drops_repeat_and_truncated_copies(tmp_path):
         w.writerow(["t1", "g.aa.fa", "0_3", "", "0.8", "", "n1; n5", "fs:1"])
     _, dropped, _ = _load_cluster_metadata([str(tmp_path)])
     assert dropped["g"] == {("t1", "0_1"), ("t1", "0_2")}
+
+
+def test_pick_best_isoforms_groups_per_taxa_not_reference():
+    from sapphyre.finalize import pick_best_isoforms
+
+    # Two genomes whose copies share a reference and a cluster number.
+    aa = [
+        ("g|refA|taxa1|clus_3", "MKV-LLA"),
+        ("g|refA|taxa2|clus_3", "MKVQLLA"),
+    ]
+    out_aa, out_nt, dropped = pick_best_isoforms(aa, list(aa))
+    assert dropped == set()
+    assert out_aa == aa and out_nt == aa
+
+
+def test_pick_best_isoforms_collapses_siblings_of_one_copy():
+    from sapphyre.finalize import pick_best_isoforms
+
+    # Renamed headers: parts[1] differs per row, parts[2] is the genome.
+    aa = [
+        ("g|T_g_1_Isoform1|taxa1|clus_3", "MKVQLLA"),
+        ("g|T_g_1_Isoform2|taxa1|clus_3_1", "--VQLLA"),
+        ("g|T_g_1|taxa2|clus_3", "MKVQLLA"),
+    ]
+    out_aa, _, dropped = pick_best_isoforms(aa, list(aa))
+    assert dropped == {"g|T_g_1_Isoform2|taxa1|clus_3_1"}
+    assert [h for h, _ in out_aa] == [
+        "g|T_g_1_Isoform1|taxa1|clus_3",
+        "g|T_g_1|taxa2|clus_3",
+    ]
