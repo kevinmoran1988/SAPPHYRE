@@ -251,11 +251,12 @@ def prepare_args(par):
         help="Input dataset type",
     )
     par.add_argument(
-        "-ml",
+        "-msl",
+        "-ml",  # older spelling, kept so existing prepare commands still run
         "--min-seq-length",
         default=90,
         type=int,
-        help="Minimum length of an input sequence. {DEFAULT: 90}",
+        help="Minimum length of an input sequence. Same flag as auto's -msl. {DEFAULT: 90}",
     )
     par.add_argument(
         "-k",
