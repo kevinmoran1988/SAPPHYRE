@@ -100,6 +100,9 @@ Bug reports and questions: <https://github.com/kevinmoran1988/SAPPHYRE/issues>.
 
 Sapphyre is licensed under GPL-3.0-or-later (`LICENSE`).
 
+SAPPHYRE is written by Kevin M. Moran, Ashton J. Pooley and Michael D. Valentine. We thank Bicobus and Chubak Bidpaa
+for early contributions to the code. To cite SAPPHYRE, use GitHub's "Cite this repository" button or `CITATION.cff`.
+
 <details>
 <summary><b>Third-party programs, ported code, data and methods</b></summary>
 

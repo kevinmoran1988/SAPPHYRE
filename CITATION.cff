@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use SAPPHYRE, please cite it using these metadata."
+type: software
+title: SAPPHYRE
+abstract: >-
+  SAPPHYRE recovers protein-coding genes from genome assemblies and from
+  unassembled sequencing reads, using a reference set of known genes, and
+  aligns all samples gene by gene into matrices for phylogenomics and
+  comparative genomics.
+authors:
+  - given-names: Kevin M.
+    family-names: Moran
+    affiliation: University of Memphis
+  - given-names: Ashton J.
+    family-names: Pooley
+  - given-names: Michael D.
+    family-names: Valentine
+version: 0.12.0
+date-released: 2026-11-27
+doi: 10.5281/zenodo.24603271
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24603271
+    description: All versions of SAPPHYRE (concept DOI)
+  - type: doi
+    value: 10.5281/zenodo.24603272
+    description: SAPPHYRE 0.12.0
+repository-code: https://github.com/kevinmoran1988/SAPPHYRE
+url: https://pypi.org/project/sapphyre/
+license: GPL-3.0-or-later
+keywords:
+  - phylogenomics
+  - comparative genomics
+  - gene annotation
+  - orthology
+  - bioinformatics
