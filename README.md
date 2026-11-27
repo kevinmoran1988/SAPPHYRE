@@ -32,7 +32,10 @@ by pip.
 
 ## Install
 
-	pip install -e .
+	pip install sapphyre
+
+Linux x86-64 (glibc 2.28+) or WSL2, CPython 3.10-3.14. The external tools above are installed separately.
+See the [Installation Guide](docs/INSTALL.md) and the [User Guide](docs/USER_GUIDE.md).
 
 ## Usage
 
