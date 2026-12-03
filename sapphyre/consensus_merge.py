@@ -358,6 +358,17 @@ def get_node_gff_info(node, node_to_gff_data):
     return None, None, None, None
 
 
+def _rows_across_scaffolds(resolve_entries, node_to_gff_data):
+    """{cluster_index: its scaffolds, sorted} for each row whose records lie on more than one scaffold. A row is one gene
+    copy, so such a row is not allowed."""
+    split = {}
+    for cluster_index, _coverage, node_set, _pseudo_tag, _raw_line in resolve_entries:
+        parents = {get_node_gff_info(f"{n}", node_to_gff_data)[0] for n in node_set} - {None}
+        if len(parents) > 1:
+            split[cluster_index] = sorted(parents)
+    return split
+
+
 def get_group_gff_coords_and_strand(nodes, node_to_gff_data):
     """Compute merged genomic coordinate span and strand from grouped nodes."""
     starts = []
@@ -836,7 +847,14 @@ class ConsensusMerge:
 
             final_clusters = []
             kept_rows = set()
+            # a row is one gene copy: a row whose exons sit on more than one scaffold is not allowed
+            split_rows = _rows_across_scaffolds(resolve_entries, self.node_to_gff_data)
+            for cluster_index, parents in sorted(split_rows.items()):
+                print(f"Warning: {raw_gene} row {cluster_index} has exons on {len(parents)} scaffolds "
+                      f"({', '.join(parents)}); row dropped.")
             for cluster_index, coverage, node_set, pseudo_tag, raw_line in resolve_entries:
+                if cluster_index in split_rows:
+                    continue
                 if coverage < self.req_seq_coverage:
                     if (raw_line.split(",", 1)[0], cluster_index) not in self.kept_under_floor:
                         continue
@@ -847,7 +865,8 @@ class ConsensusMerge:
                     final_clusters.append((cluster_nodes, cluster_index))
 
             for _cluster_index, _coverage, _node_set, _pseudo_tag, raw_line in resolve_entries:
-                this_cluster_csv.append(raw_line)
+                if _cluster_index not in split_rows:
+                    this_cluster_csv.append(raw_line)
 
             iso_sets_by_base = defaultdict(dict)
             for c_nodes, c_index in final_clusters:

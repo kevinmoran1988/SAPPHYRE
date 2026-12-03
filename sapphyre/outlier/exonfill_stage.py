@@ -492,12 +492,13 @@ def do_folder(folder, args, sub_dir):
     named = dict(rows)
     moved = _moved_rows(out, rows, resolve)
     alts = _alt_rows(out, rows, resolve, moved)
-    # chain -> its row where the chain's name does not give it, for merge's pseudogene calls
+    n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
+    # chain -> its row where the chain's name does not give it, for merge's pseudogene calls; written after write_layout,
+    # whose clean-up can drop a row or hand a dropped base row's index to another (rows is updated in place)
     with open(os.path.join(out, "exonfill.alt_rows.tsv"), "w") as fp:
         for cid, (gene, ck) in rows.items():
             if "~m" in cid or named.get(cid) != (gene, ck):
                 fp.write(f"{cid}\t{ck}\n")
-    n = write_layout(root, args.orthoset, resolve, out, seqs, rows, args, cols, alts, moved)
     logv(f"exonfill: {n} recovered exons placed in outlier/exonfill ({perf_counter() - t2:.1f}s)")
     t3 = perf_counter()
     got = write_rows(os.path.join(root, "outlier", "exonfill"), out, seqs, rows, args, cols)
