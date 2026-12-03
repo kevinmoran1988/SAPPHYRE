@@ -701,6 +701,53 @@ def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units, strand="+
     return chosen
 
 
+def _lanes_by_anchor(slots, anchor, anchor_units):
+    """Assign every slot's units to the lane of the nearest anchor unit
+    (by min gpos). None if a slot lands twice in one lane."""
+    n_lanes = len(anchor_units)
+    lanes = [[None] * len(slots) for _ in range(n_lanes)]
+    anchor_g = []
+    for li, u in enumerate(anchor_units):
+        lanes[li][anchor] = u
+        anchor_g.append(_unit_gpos_span(u)[0])
+    for si, su in enumerate(slots):
+        if si == anchor:
+            continue
+        for u in su:
+            g = _unit_gpos_span(u)[0]
+            li = min(range(n_lanes), key=lambda l: abs(g - anchor_g[l]))
+            if lanes[li][si] is not None:
+                return None
+            lanes[li][si] = u
+    return lanes
+
+
+def _lanes_by_chain(slots, anchor, anchor_units):
+    """Assign units lane by lane walking outward from the anchor slot in
+    reading (MSA) order: each unit joins the lane whose unit in the
+    nearest already-placed slot lies closest in gpos (a lane that skips a
+    slot keeps its last position). None if a slot lands twice in one lane."""
+    n_lanes = len(anchor_units)
+    lanes = [[None] * len(slots) for _ in range(n_lanes)]
+    for li, u in enumerate(anchor_units):
+        lanes[li][anchor] = u
+    order = sorted(range(len(slots)), key=lambda g: _slot_msa_key(slots[g]))
+    pos = order.index(anchor)
+    for walk in (order[pos + 1:], list(reversed(order[:pos]))):
+        ref = [_unit_gpos_span(u)[0] for u in anchor_units]
+        for si in walk:
+            for u in slots[si]:
+                g = _unit_gpos_span(u)[0]
+                li = min(range(n_lanes), key=lambda l: abs(g - ref[l]))
+                if lanes[li][si] is not None:
+                    return None
+                lanes[li][si] = u
+            for li in range(n_lanes):
+                if lanes[li][si] is not None:
+                    ref[li] = _unit_gpos_span(lanes[li][si])[0]
+    return lanes
+
+
 def _detect_paralog_lanes(expand_slots, _legacy=False):
     """Return paralog lanes if module slots form linked transcript paths.
 
@@ -713,7 +760,10 @@ def _detect_paralog_lanes(expand_slots, _legacy=False):
     Lane detection (unequal/incomplete lanes allowed):
     - Anchor on the slot with the most variants (present in every copy).
     - Assign every other slot's unit to the nearest anchor lane (by min
-      gpos). A copy may skip a slot -> incomplete lane.
+      gpos). A copy may skip a slot -> incomplete lane. If that doubles a
+      slot, retry walking outward from the anchor in reading order, each
+      unit joining the lane nearest in the previous slot (a whole-gene
+      tandem copy longer than the gap to the next copy).
     - Reject if a slot lands twice in one lane (doubled position) or the
       lane gpos ranges are not mutually disjoint: both mean tandem
       alt-splice within one copy, not linked paralogs.
@@ -754,20 +804,14 @@ def _detect_paralog_lanes(expand_slots, _legacy=False):
         n_lanes = len(anchor_units)
         if n_lanes < 2:
             return None
-        lanes = [[None] * n_slots for _ in range(n_lanes)]
-        anchor_g = []
-        for li, u in enumerate(anchor_units):
-            lanes[li][anchor] = u
-            anchor_g.append(_unit_gpos_span(u)[0])
-        for si, su in enumerate(slots):
-            if si == anchor:
-                continue
-            for u in su:
-                g = _unit_gpos_span(u)[0]
-                li = min(range(n_lanes), key=lambda l: abs(g - anchor_g[l]))
-                if lanes[li][si] is not None:
-                    return None  # slot doubled in one lane -> not linked
-                lanes[li][si] = u
+        lanes = _lanes_by_anchor(slots, anchor, anchor_units)
+        if lanes is None:
+            # Copies longer than the gap between them (a whole-gene tandem
+            # copy) put a copy's far exons nearer the other copy's anchor
+            # exon; follow each copy exon to exon in reading order instead.
+            lanes = _lanes_by_chain(slots, anchor, anchor_units)
+        if lanes is None:
+            return None  # slot doubled in one lane -> not linked
 
     def _lane_range(lane):
         spans = [_unit_gpos_span(u) for u in lane if u is not None]
