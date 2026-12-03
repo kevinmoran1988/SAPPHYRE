@@ -412,3 +412,192 @@ def test_fetch_regions_cover_every_flank_round(tmp_path):
     chains.write_text("G\tg1\tm\tsc1\t+\t1\t100\nE\tg1\t200001\t200300\t1\t100\n")
     (start, seq), = exonfill_stage._fetch_regions(Genome(), str(chains))["sc1"].segs
     assert start <= 200001 - reach and start + len(seq) - 1 >= 200300 + reach
+
+
+def test_a_recovered_exon_rereads_the_record_it_extends():
+    # Endeis spinosa mDscam: record 39739_1 (10,839,507-599, 46 aa) is GAP_mDscam_12 (10,839,461-627, 55 aa) read on to its
+    # splice sites; the record must be reused, not copied into a second token
+    from sapphyre.outlier.exonfill_place import _rereads
+    rec = "WYRIKDGIRYKAEGLVFETGSIFKTKISHADDGIYECEVSNDISSD"
+    gap = rec + "SRRTKLIIR"
+    assert _rereads((10839461, 10839627), (10839507, 10839599), rec, gap)
+    assert not _rereads((10839461, 10839627), (10839507, 10839599), rec, "W" + gap[2:])   # another frame / sequence
+    assert not _rereads((10839461, 10839627), (10839300, 10839599), rec, gap)              # record mostly outside
+    assert not _rereads((10839507, 10839599), (10839507, 10839599), rec, rec)              # same span: the old rule
+
+
+def test_rows_split_by_a_misplaced_record_merge_but_alternatives_do_not():
+    # Pycnogonum mDscam 56: the base row lacks the Ig7 exon (cols 946-1071) that 56_1 has; together they read in order
+    from sapphyre.outlier.exonfill_place import _row_mergeable
+    ig6 = (6863722, 6863861, set(range(869, 934)))
+    ig7 = (6863970, 6864251, set(range(946, 1072)))
+    ig8 = (6865168, 6865293, set(range(1072, 1105)))
+    assert _row_mergeable([ig6, ig7, ig8])
+    # a mutually exclusive partner of the Ig7 exon holds residues in the same columns: never merged
+    alt7 = (6864400, 6864680, set(range(950, 1070)))
+    assert not _row_mergeable([ig6, ig7, alt7, ig8])
+    # out of order along the alignment (an exon aligned on an earlier domain): not merged
+    early = (6864400, 6864680, set(range(300, 380)))
+    assert not _row_mergeable([ig6, ig7, early, ig8])
+    # overlapping on the genome: not merged
+    assert not _row_mergeable([ig6, (6863800, 6863990, set(range(940, 945))), ig7])
+
+
+def test_local_alignment_places_an_exon_in_the_gap():
+    from sapphyre.outlier.exonfill_place import _local_align, _best_in_columns
+    sc, pairs = _local_align("KLVSVLSIQSAKVSDAGKYVC", "XXKLVSVLSIQSAKVSDAGKYVCXX")
+    assert sc > 80 and pairs[0] == (0, 2) and pairs[-1] == (20, 22)
+    # two references: the exon matches the second one's residues at columns 40-60, not the first one's at 0-20
+    ref1 = "MSTNPKPQRKTKRNTNRRPQ" + "-" * 70
+    ref2 = "-" * 40 + "KLVSVLSIQSAKVSDAGKYVC" + "-" * 29
+    sc, placed = _best_in_columns("KLVSVLSIQSAKVSDAGKYVC", [ref1, ref2], 30, 80)
+    assert placed[0] == (0, 40) and placed[-1] == (20, 60)
+    assert _best_in_columns("KLVSVLSIQSAKVSDAGKYVC", [ref1, ref2], 0, 25)[0] < sc
+
+
+def test_backbone_keeps_the_in_order_exons():
+    from sapphyre.outlier.exonfill_place import _backbone
+    # Pycnogonum mDscam 19: two exons aligned on earlier Ig domains (450, 408) inside an otherwise ordered row
+    firsts = [25, 155, 248, 348, 395, 482, 684, 714, 788, 809, 946, 408, 1055, 450, 1869]
+    bb = _backbone(firsts)
+    assert 11 not in bb and 13 not in bb and len(bb) == 13
+    # Odiellus 254937at6656 row 1_3: scrambled; the backbone is only half of it
+    assert len(_backbone([364, 1761, 1170, 924, 502, 860])) == 3
+
+
+def test_body_ignores_a_few_parked_leading_residues():
+    # ATPase alpha first exons: 3 residues parked at the alignment start (cols 4-6), the rest at 35-90
+    from sapphyre.outlier.exonfill_place import _body
+    lo, med, hi = _body([4, 5, 6] + list(range(35, 80)))
+    assert lo >= 35 and 50 <= med <= 60 and hi <= 80
+
+
+def test_join_split_rows_merges_a_row_split_by_a_moved_record_but_not_alternatives(tmp_path):
+    # Endeis mDscam 27 in miniature: row 1 lost exon b to a misplacement, row 1_1 holds b alone; row 1_2 is a real
+    # alternative (exon x in b's columns) and stays
+    from sapphyre.outlier.exonfill_place import _join_split_rows
+    out = tmp_path
+    (out / "aa").mkdir()
+    def rec(name, lo, hi, width=40):
+        return f">G|r|tx|{name}|1|1\n" + "-" * lo + "A" * (hi - lo + 1) + "-" * (width - hi - 1) + "\n"
+    (out / "aa" / "G.aa.fa").write_text(rec("a", 0, 9) + rec("b", 10, 19) + rec("c", 20, 29) + rec("x", 10, 19))
+    gff = "".join(f"c\tsrc\texon\t{s}\t{e}\t.\t+\t.\tName={n};Parent=G;\n"
+                  for n, s, e in (("a", 100, 130), ("b", 200, 230), ("x", 250, 280), ("c", 300, 330)))
+    (out / "os_exonfill_coords.gff").write_text(gff)
+    head = "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,x,y,isoform_type"
+    rows = ["G.aa.fa,1,2,0.6,0,a; c,,,BASE", "G.aa.fa,1_1,1,0.2,0,b,,,IMX", "G.aa.fa,1_2,3,0.7,0,a; x; c,,,IMX"]
+    got, merged, dropped = _join_split_rows(str(out), head, rows, {"G": {"b"}})
+    assert merged == 1 and dropped == 0
+    assert [r.split(",")[1] for r in got] == ["1", "1_2"]
+    assert got[0].split(",")[5] == "a; b; c"
+    assert _join_split_rows(str(out), head, rows, {}) == (rows, 0, 0)  # nothing moved: rows left alone
+
+
+def test_drop_double_reads_drops_a_row_made_by_an_exon_read_twice_but_keeps_alternatives(tmp_path):
+    # Endeis mDscam 27 in miniature: row 1 holds record r, row 1_1 the same exon read on to its splice sites (GAP copy GAP_G_0)
+    # plus more exons; row 1_2 holds a different exon x in that slot (a real alternative)
+    from sapphyre.outlier.exonfill_place import _drop_double_reads
+    out = tmp_path
+    (out / "aa").mkdir()
+    def rec(name, seq, lo=0, width=40):
+        return f">G|ref|tx|{name}|1|1\n" + "-" * lo + seq + "-" * (width - lo - len(seq)) + "\n"
+    (out / "aa" / "G.aa.fa").write_text(rec("a", "MKTAY") + rec("r", "WVDLNILVPA", 10) + rec("GAP_G_0", "TLWVDLNILVPARL", 8)
+                                         + rec("x", "QQSTPEGHLA", 10) + rec("c", "GGKLM", 25))
+    gff = "".join(f"c\tsrc\texon\t{s}\t{e}\t.\t+\t.\tName={n};Parent=G;\n"
+                  for n, s, e in (("a", 100, 114), ("GAP_G_0", 194, 235), ("r", 200, 229), ("x", 300, 329), ("c", 400, 414)))
+    (out / "os_exonfill_coords.gff").write_text(gff)
+    head = "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,x,y,isoform_type"
+    rows = ["G.aa.fa,1,2,0.2,0,a; r,,,BASE", "G.aa.fa,1_1,3,0.6,0,a; GAP_G_0; c,,,C-terminal", "G.aa.fa,1_2,3,0.6,0,a; x; c,,,IMX"]
+    got, n = _drop_double_reads(str(out), head, rows)
+    assert n == 1
+    assert [r.split(",")[1] for r in got] == ["1", "1_2"]  # 1_1 takes the base index of the row it absorbed
+    assert got[0].split(",")[5] == "a; GAP_G_0; c"
+
+
+def test_drop_double_reads_hands_the_base_index_on_to_the_chain_links(tmp_path):
+    # GCA_965194735.1 DscamOUT locus 9 in miniature: base row 1 is dropped and row 1_1 takes index 1. The chain of 1_1 must
+    # then point to row 1 (so write_rows builds the row from its own chain and merge's pseudogene calls read its findings),
+    # and the dropped row's chain to no row (before, row 1 was looked up through the dropped row's chain).
+    from sapphyre.outlier.exonfill_place import _drop_double_reads, _relink
+    out = tmp_path
+    (out / "aa").mkdir()
+    def rec(name, seq, lo=0, width=40):
+        return f">G|ref|tx|{name}|1|1\n" + "-" * lo + seq + "-" * (width - lo - len(seq)) + "\n"
+    (out / "aa" / "G.aa.fa").write_text(rec("a", "MKTAY") + rec("r", "WVDLNILVPA", 10) + rec("GAP_G_0", "TLWVDLNILVPARL", 8)
+                                         + rec("x", "QQSTPEGHLA", 10) + rec("c", "GGKLM", 25))
+    gff = "".join(f"c\tsrc\texon\t{s}\t{e}\t.\t+\t.\tName={n};Parent=G;\n"
+                  for n, s, e in (("a", 100, 114), ("GAP_G_0", 194, 235), ("r", 200, 229), ("x", 300, 329), ("c", 400, 414)))
+    (out / "os_exonfill_coords.gff").write_text(gff)
+    head = "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,ambiguous_fraction,nodes_in_cluster,x,y,isoform_type"
+    rows = ["G.aa.fa,1,2,0.2,0,a; r,,,BASE", "G.aa.fa,1_1,3,0.6,0,a; GAP_G_0; c,,,C-terminal", "G.aa.fa,1_2,3,0.6,0,a; x; c,,,IMX"]
+    changes = {}
+    got, n = _drop_double_reads(str(out), head, rows, changes)
+    assert n == 1 and [r.split(",")[1] for r in got] == ["1", "1_2"]
+    assert changes == {"deleted": {("G", "1")}, "renamed": {("G", "1_1"): "1"}}
+    chain_rows = {"G#1": ("G", "1"), "G#1_1": ("G", "1_1"), "G#1_2": ("G", "1_2")}
+    _relink(chain_rows, changes)
+    assert chain_rows == {"G#1": ("G", "1~dropped"), "G#1_1": ("G", "1"), "G#1_2": ("G", "1_2")}
+    # without a changes dict the function behaves as before
+    assert _drop_double_reads(str(out), head, rows) == (got, 1)
+
+
+# building every row in exonfill: a row without a chain of its own name is built from a chain of its gene that holds exactly
+# its records, else from its records' own exons (each at exactly the record's own coordinates)
+def _ba_chains():
+    # G#1 holds a short version of B (100-130); G#2 holds A and B at their own coordinates; G#3 holds C on another scaffold
+    chains = {"G#1": ("s", "+", False, [0, 1]), "G#2": ("s", "+", False, [0, 1]), "G#3": ("t", "+", False, [0]),
+              "G#4": ("s", "-", False, [0])}
+    span = {("G#1", 0): (10, 40), ("G#1", 1): (100, 130), ("G#2", 0): (10, 40), ("G#2", 1): (100, 160),
+            ("G#3", 0): (5, 50), ("G#4", 0): (200, 260)}
+    frame = {k: (0, [1, 2, 3]) for k in span}
+    loc = {"A": ("s", 10, 40, "+"), "B": ("s", 100, 160, "+"), "C": ("t", 5, 50, "+"), "D": ("s", 200, 260, "-"),
+           "E": ("s", 30, 70, "+")}
+    return chains, span, frame, loc
+
+
+def test_own_exon_index_takes_the_exon_at_the_record_s_own_coordinates():
+    from sapphyre.outlier.exonfill_place import _own_exon_index
+    chains, span, frame, loc = _ba_chains()
+    own = _own_exon_index("G", [("0", ["A", "B", "E"])], chains, span, frame, loc)
+    assert own["A"] == ("G#1", 0)
+    assert own["B"] == ("G#2", 1)       # not G#1's shorter 100-130
+    assert "E" not in own                # no chain exon at E's own coordinates
+
+
+def test_own_exons_in_coding_order_and_refused_across_scaffolds_strands_or_overlaps():
+    from sapphyre.outlier.exonfill_place import _own_exon_index, _own_exons
+    chains, span, frame, loc = _ba_chains()
+    rows = [("0", ["A", "B", "C", "D"])]
+    own = _own_exon_index("G", rows, chains, span, frame, loc)
+    exons, toks, srcs = _own_exons(["B", "A"], own, chains, span, frame)
+    assert toks == ["A", "B"] and [e[2:4] for e in exons] == [(10, 40), (100, 160)] and srcs == [("G#1", 0), ("G#2", 1)]
+    assert _own_exons(["A", "C"], own, chains, span, frame) is None     # two scaffolds: never one row
+    assert _own_exons(["A", "D"], own, chains, span, frame) is None     # two strands
+    assert _own_exons(["A", "E"], own, chains, span, frame) is None     # E has no exon at its own coordinates
+    own["E"] = ("G#1", 0)
+    assert _own_exons(["A", "E"], own, chains, span, frame) is None     # two records on one exon
+
+
+def test_own_exons_refuses_overlapping_exons():
+    from sapphyre.outlier.exonfill_place import _own_exons
+    chains = {"G#1": ("s", "+", False, [0]), "G#2": ("s", "+", False, [0])}
+    span = {("G#1", 0): (10, 40), ("G#2", 0): (35, 80)}
+    frame = {k: (0, []) for k in span}
+    assert _own_exons(["A", "B"], {"A": ("G#1", 0), "B": ("G#2", 0)}, chains, span, frame) is None
+
+
+def test_own_exons_minus_strand_runs_down_the_genome():
+    from sapphyre.outlier.exonfill_place import _own_exons
+    chains = {"G#1": ("s", "-", False, [0, 1])}
+    span = {("G#1", 0): (10, 40), ("G#1", 1): (100, 160)}
+    frame = {k: (0, []) for k in span}
+    exons, toks, _ = _own_exons(["A", "B"], {"A": ("G#1", 0), "B": ("G#1", 1)}, chains, span, frame)
+    assert toks == ["B", "A"] and [e[2] for e in exons] == [100, 10]
+
+
+def test_chain_exons_none_when_an_exon_reads_no_record():
+    from sapphyre.outlier.exonfill_place import _chain_exons
+    chains, span, frame, loc = _ba_chains()
+    exons, toks, srcs = _chain_exons("G#2", ["A", "B"], chains, span, frame, loc)
+    assert toks == ["A", "B"] and srcs == [("G#2", 0), ("G#2", 1)]
+    assert _chain_exons("G#2", ["A"], chains, span, frame, loc) is None

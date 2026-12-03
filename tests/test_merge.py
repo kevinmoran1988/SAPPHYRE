@@ -142,3 +142,10 @@ def test_merged_contig_names_the_gene_s_top_reference(tmp_path, monkeypatch):
         ignore_overlap_chunks=True, special_merge=False, compress=False, min_count=0, processes=1))
     (h, _s), = [r for r in parse_fasta(str(tmp_path / "merge" / "aa" / "g.aa.fa")) if not r[0].endswith(".")]
     assert h.split("|")[1] == "taxB"
+
+
+def test_rows_across_scaffolds_are_found():
+    from sapphyre.consensus_merge import _rows_across_scaffolds
+    gff = {"a": ("s1", 1, 10, "+"), "b": ("s1", 20, 30, "+"), "c": ("s2", 5, 9, "+")}
+    entries = [("0", 1.0, ["a", "b"], "", ""), ("0_1", 1.0, ["a", "c"], "", ""), ("1", 1.0, ["b_1", "x"], "", "")]
+    assert _rows_across_scaffolds(entries, gff) == {"0_1": ["s1", "s2"]}
