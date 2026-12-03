@@ -23,6 +23,9 @@ identifiers:
     value: 10.5281/zenodo.24603271
     description: All versions of SAPPHYRE (concept DOI)
   - type: doi
+    value: 10.5281/zenodo.24793995
+    description: SAPPHYRE 0.12.1
+  - type: doi
     value: 10.5281/zenodo.24603272
     description: SAPPHYRE 0.12.0
 repository-code: https://github.com/kevinmoran1988/SAPPHYRE
