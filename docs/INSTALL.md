@@ -110,7 +110,7 @@ add `$HOME/.local/bin` to your `PATH`.
 sapphyre --version
 ```
 
-This prints `sapphyre 0.12.0` (or the version you installed). Then confirm the external tools are found:
+This prints `sapphyre 0.12.1` (or the version you installed). Then confirm the external tools are found:
 
 ```bash
 for b in diamond bathbuild bathsearch bathalign hmmbuild hmmsearch; do printf '%-11s' $b; command -v $b || echo MISSING; done
@@ -129,7 +129,7 @@ command's options.
 pip install --upgrade sapphyre
 ```
 
-Each SAPPHYRE release sets a minimum `sapphyre_tools` and `wrap_rocks` version (0.12.0 needs `sapphyre_tools>=0.13.27` and
+Each SAPPHYRE release sets a minimum `sapphyre_tools` and `wrap_rocks` version (0.12.1 needs `sapphyre_tools>=0.13.28` and
 `wrap_rocks>=0.7.9`), and pip upgrades them when the installed ones are older. Genome sequence stores written by older releases in the text-chunk format can be converted in place to the
 current, smaller 2-bit format with `sapphyre toolset repack <dataset folders>`. Run it with `--dry-run` first to see what
 would change. Stores converted this way cannot be read by `sapphyre_tools` older than 0.13.20.

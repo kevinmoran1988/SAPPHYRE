@@ -4,7 +4,7 @@ SAPPHYRE recovers protein-coding genes from genome assemblies or from unassemble
 known genes (an *orthoset*). It finds each reference gene in every input, builds a gene model or contig for it, and then
 aligns all inputs gene by gene into matrices ready for phylogenetics or comparative analysis.
 
-This guide covers SAPPHYRE 0.12.0. Install it first with the [Installation Guide](INSTALL.md). Every command also documents
+This guide covers SAPPHYRE 0.12.1. Install it first with the [Installation Guide](INSTALL.md). Every command also documents
 its own options: run `sapphyre -h`, `sapphyre <command> -h` or `sapphyre toolset <tool> -h`.
 
 ## Contents
