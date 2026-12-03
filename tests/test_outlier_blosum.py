@@ -36,3 +36,22 @@ def test_find_index_groups():
 def test_original_order_sort():
     assert ([r.id for r in original_order_sort(['>a','>b','>c'], [Record('>c','X',0,1), Record('>a','X',0,1)])]) == (['>a', '>c'])
     assert ([r.id for r in original_order_sort(['>c','>a','>b'], [Record('>a','X',0,1), Record('>b','X',0,1), Record('>c','X',0,1)])]) == (['>c', '>a', '>b'])
+
+
+def test_genome_runs_skip_the_junk_skew_anchor():
+    # Vertebrate ODB12 genome (GCF_002837175.3): fence residuals q05 -0.039, q25 -0.031, median 0.000, q95 0.56. Real genomic
+    # candidates pile up against the low floor, which reads as junk skew; the lower-quartile anchor then sets the slack to
+    # about zero and blosum discards ~440 real genes. Genome runs (skew_anchor=False) keep median + k sigma.
+    from random import Random
+    from sapphyre.outlier.blosum import calibrate_fence
+    n = 2000
+    res = [(-0.040 + 0.009 * i / (n // 4)) if i < n // 4 else (-0.031 + 0.031 * (i - n // 4) / (n // 4)) if i < n // 2
+           else 0.6 * (i - n // 2) / (n // 2) for i in range(n)]
+    rng = Random(1)
+    rng.shuffle(res)
+    xs = [rng.uniform(0.05, 0.5) for _ in range(n)]
+    samples = [(x, 0.03 + 0.74 * x + r) for x, r in zip(xs, res)]
+    _, _, anchored = calibrate_fence(samples, 3)
+    _, _, genome = calibrate_fence(samples, 3, skew_anchor=False)
+    assert anchored < 0.02
+    assert genome > 0.1
