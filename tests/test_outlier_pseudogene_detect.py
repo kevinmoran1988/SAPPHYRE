@@ -189,44 +189,6 @@ def _result(idx):
                         ref_columns=frozenset(), nodes_in_cluster="E0; E1; E2")
 
 
-@pytest.mark.parametrize("last_phase,jumps", [(0, {}), (2, {("g", "0"): 1})])
-def test_a_phase_that_the_exon_before_does_not_leave_is_a_jump(tmp_path, last_phase, jumps):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    # 100 nt from phase 0 leaves phase 1; 101 nt from phase 1 leaves phase 0
-    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, last_phase)])
-    assert _exonfill_phase_jumps([_result("0")], str(tmp_path)) == jumps
-
-
-def test_a_jump_where_a_frameshift_is_recorded_is_not_counted(tmp_path):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 2)])
-    (tmp_path / "exonfill.junctions.tsv").write_text("g#0\ts\t+\t0\t1\tok\t100\t0\tAG\tGT\t1\tx0\n"
-                                                     "g#0\ts\t+\t1\t2\tok\t199\t0\tAG\tGT\t2\tx1\n")
-    (tmp_path / "exonfill.disablements.tsv").write_text("g#0\ts\t+\tx1\tfs\t450\t1\t0\n")
-    assert _exonfill_phase_jumps([_result("0")], str(tmp_path)) == {}
-
-
-def test_an_alternative_chain_flags_its_own_row(tmp_path):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 0)])
-    _refined(tmp_path, "g#0~m1", [(100, 199, 0), (500, 560, 2), (600, 700, 0)])
-    (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
-    assert _exonfill_phase_jumps([_result("0"), _result("0_2")], str(tmp_path)) == {("g", "0_2"): 1}
-
-
-def test_run_writes_a_phase_jump_to_splice_flags(tmp_path):
-    from sapphyre.outlier import pseudogene_detect
-    (tmp_path / "work").mkdir()
-    (tmp_path / "work" / "exonfill.exonscores.tsv").write_text("")
-    _refined(tmp_path / "work", "g#0", [(1, 30, 0), (101, 130, 2)])
-    (tmp_path / "x.gff").write_text("##gff-version 3\ns\tSapphyre\texon\t1\t30\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
-    rows = [{"gene": "g.aa.fa", "cluster_index": "0", "nodes_in_cluster": "n1", "cluster_coverage": "1.0",
-             "pseudogenic": "", "isoform_type": "BASE"}]
-    pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
-                          aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
-    assert rows[0]["splice_flags"] == "phase_jump:1" and rows[0]["pseudogenic"] == ""
-
-
 def test_gff_offsets_read_each_frame_convention(tmp_path):
     from sapphyre.outlier.pseudogene_detect import _gff_offsets
     gff = tmp_path / "c.gff"
@@ -242,51 +204,49 @@ def test_gff_offsets_read_each_frame_convention(tmp_path):
     assert _gff_offsets(str(gff)) == {("g", "s", 100, 200): 1, ("h", "s", 100, 200): 0, ("g", "s", 300, 360): 1}
 
 
-@pytest.mark.parametrize("with_gff,jumps", [(False, {}), (True, {("g", "0"): 1})])
-def test_an_exon_without_a_refined_phase_takes_its_gff_frame(tmp_path, with_gff, jumps):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    # exon 0 has no refined phase; frame 1 puts its first codon at 100 (offset 0), so 100 nt leave offset 2 (phase 1)
-    _refined(tmp_path, "g#0", [(100, 199, -1), (300, 400, 0)])
-    gff = tmp_path / "c.gff"
-    gff.write_text("s\tSapphyre\texon\t100\t199\t1.0\t+\t.\tName=a;Parent=g;Note=1;\n")
-    got = _exonfill_phase_jumps([_result("0")], str(tmp_path), str(gff) if with_gff else None)
-    assert got == jumps
-
-
-def test_a_gff_frame_that_fits_is_not_a_jump(tmp_path):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    _refined(tmp_path, "g#0", [(100, 199, -1), (300, 400, 1)])
-    gff = tmp_path / "c.gff"
-    gff.write_text("s\tSapphyre\texon\t100\t199\t1.0\t+\t.\tName=a;Parent=g;Note=1;\n")
-    assert _exonfill_phase_jumps([_result("0")], str(tmp_path), str(gff)) == {}
-
-
-def test_phase_jumps_read_alike_from_a_sealed_work_folder(tmp_path):
-    from sapphyre.outlier.pseudogene_detect import _exonfill_phase_jumps
-    from sapphyre.utils.checkpoint import pack_flat
-    _refined(tmp_path, "g#0", [(100, 199, 0), (300, 400, 1), (600, 700, 2)])
-    _refined(tmp_path, "g#0~m1", [(100, 199, 0), (500, 560, 2), (600, 700, 0)])
-    (tmp_path / "exonfill.alt_rows.tsv").write_text("g#0~m1\t0_2\n")
-    (tmp_path / "exonfill.junctions.tsv").write_text("g#0\ts\t+\t0\t1\tok\t100\t0\tAG\tGT\t1\tx0\n"
-                                                     "g#0\ts\t+\t1\t2\tok\t199\t0\tAG\tGT\t2\tx1\n")
-    (tmp_path / "exonfill.disablements.tsv").write_text("g#0\ts\t+\tx1\tfs\t450\t1\t0\n")
-    results = [_result("0"), _result("0_2")]
-    loose = _exonfill_phase_jumps(results, str(tmp_path))
-    pack_flat(tmp_path)
-    assert [p.name for p in tmp_path.iterdir()] == [".checkpoint.tar"]
-    assert _exonfill_phase_jumps(results, str(tmp_path)) == loose == {("g", "0_2"): 1}
-
-
-def test_run_reads_a_sealed_work_folder(tmp_path):
+def test_run_writes_no_phase_jump(tmp_path):
+    # frame breaks are noted by merge (frame_note), not by pseudogene detection
     from sapphyre.outlier import pseudogene_detect
-    from sapphyre.utils.checkpoint import pack_flat
     (tmp_path / "work").mkdir()
     (tmp_path / "work" / "exonfill.exonscores.tsv").write_text("")
     _refined(tmp_path / "work", "g#0", [(1, 30, 0), (101, 130, 2)])
-    pack_flat(tmp_path / "work")
     (tmp_path / "x.gff").write_text("##gff-version 3\ns\tSapphyre\texon\t1\t30\t.\t+\t.\tID=n1;Name=n1;Parent=g\n")
     rows = [{"gene": "g.aa.fa", "cluster_index": "0", "nodes_in_cluster": "n1", "cluster_coverage": "1.0",
              "pseudogenic": "", "isoform_type": "BASE"}]
     pseudogene_detect.run(gff_path=str(tmp_path / "x.gff"), csv_path=str(tmp_path / "x.csv"),
                           aa_dir=str(tmp_path / "aa"), verbose=0, rows=rows, fieldnames=list(rows[0]))
-    assert rows[0]["splice_flags"] == "phase_jump:1" and rows[0]["pseudogenic"] == ""
+    assert rows[0]["splice_flags"] == "" and rows[0]["pseudogenic"] == ""
+
+
+def test_exon_chains_read_alike_from_a_sealed_work_folder(tmp_path):
+    from sapphyre.outlier.pseudogene_detect import exon_chains
+    from sapphyre.utils.checkpoint import pack_flat
+    (tmp_path / "exonfill.chains.tsv").write_text("C\tg#0\ns\nE\tg#0\t100\t199\t1\t33\nE\tg#0\t300\t400\t34\t67\n")
+    loose = exon_chains(str(tmp_path))
+    pack_flat(tmp_path)
+    assert exon_chains(str(tmp_path)) == loose == {"g#0": [(100, 199, 1, 33), (300, 400, 34, 67)]}
+
+
+class _Genome:
+    def __init__(self, seq):
+        self.seq = seq
+
+    def fetch(self, _scaffold, a, b):
+        return self.seq[a - 1:b]
+
+
+def test_frame_note_names_a_frame_break_and_trims_to_the_codon():
+    from sapphyre.outlier.pseudogene_detect import frame_note
+    # exon 1 (1-10) leaves one base of an open codon; exon 2 (21-33) reads from its own frame, one base in
+    g = _Genome("ATGAATGAAG" + "N" * 10 + "CGTGATAATATAG")
+    spans = [("s", "+", 1, 10), ("s", "+", 21, 33)]
+    trims = {}
+    note = frame_note(spans, [], g, trims, {(1, 10): 0, (21, 33): 1})
+    assert note.split(";")[:2] == ["frame_break:1", "frame_break_gap:?"] and "stop_in_exon" not in note
+    assert trims == {(1, 10): (1, 9), (21, 33): (22, 33)}
+
+
+def test_frame_note_is_empty_for_a_row_that_reads_in_frame():
+    from sapphyre.outlier.pseudogene_detect import frame_note
+    g = _Genome("ATGAAACCC" + "N" * 10 + "GGGTTTTAA")
+    assert frame_note([("s", "+", 1, 9), ("s", "+", 20, 28)], [], g) == ""

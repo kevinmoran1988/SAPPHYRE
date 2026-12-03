@@ -1422,6 +1422,51 @@ def do_folder(input_folder, args):
         # newline="\r\n" forces CRLF on every '\n' written below, matching the
         # csv.DictWriter output of the cluster CSV (RFC-4180). Without it this
         # file lands LF-only on Linux and CSV editors don't engage grid mode.
+        # frame notes for untagged rows that read with stops, from their final GFF spans (pseudogene_detect.frame_note)
+        from .outlier import pseudogene_detect as _pd
+        _frame_genome = None
+        if is_genome:
+            try:
+                from .outlier.exonfill_stage import DbGenome as _DbGenome
+                _frame_genome = _DbGenome(input_folder)
+            except Exception:
+                _frame_genome = None
+        _frame_chains = _pd.exon_chains(path.join(orthoset_root, "outlier", "exonfill", "work")) if _frame_genome else {}
+        # each node's first alignment column in exonfill's MSA (merge orders a row's exons by it), per gene, read once when first needed
+        _msa_cols = {}
+        def _node_cols(family):
+            if family not in _msa_cols:
+                _f = _pd._find_msa_file(path.join(orthoset_root, "outlier", "exonfill", "aa"), family)
+                _ns = _pd.parse_msa_nodes(_f)[0] if _f else {}
+                _msa_cols[family] = {n: min(v[1]) for n, v in _ns.items() if v[1]}
+            return _msa_cols[family]
+        # each node's hit frame: nt from its GFF span's 5' end to its first codon (as pseudogene_detect._gff_offsets)
+        _node_off = {}
+        if _frame_genome is not None:
+            _seqlen = {}
+            with open(expected_gff_path) as _fp:
+                for _line in _fp:
+                    if _line.startswith("##sequence-region"):
+                        _q = _line.split()
+                        if len(_q) == 4:
+                            _seqlen[_q[1]] = int(_q[3])
+                        continue
+                    _q = _line.rstrip("\n").split("\t")
+                    if len(_q) < 9 or _q[2] != "exon" or "Name=" not in _q[8]:
+                        continue
+                    _m = re.search(r"Note=(-?\d)(?:;|$)", _q[8]) or re.search(r"frame=(-?\d)", _q[8])
+                    if not _m:
+                        continue
+                    _fr, _a, _b = abs(int(_m.group(1))), int(_q[3]), int(_q[4])
+                    if _q[1] in ("ExonFinder", "FlankScan"):
+                        _off = _fr - 1
+                    elif _q[6] == "+":
+                        _off = (_fr - _a) % 3
+                    elif _q[0] in _seqlen:
+                        _off = (_fr - (_seqlen[_q[0]] - _b + 1)) % 3
+                    else:
+                        continue
+                    _node_off[_q[8].split("Name=")[1].split(";")[0]] = (_a, _b, _q[6], _off)
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
@@ -1490,9 +1535,31 @@ def do_folder(input_folder, args):
                 _note = pseudo_tag.replace(";", "%3B").replace(",", "%2C").replace("=", "%3D")
                 note_attr = f"Note={_note};" if pseudo_tag else ""
 
+                _trims = {}
+                if _frame_genome is not None and not pseudo_tag:
+                    _spans, _frames, _cols = [], {}, {}
+                    _nc = _node_cols(gene)
+                    for node in nodes:
+                        _p, _s, _e, _st = gff_data[node]
+                        _s, _e = row_spans.get((gene, cluster_index, node), (_s, _e))
+                        _spans.append((_p, _st, _s, _e))
+                        if node in _nc:
+                            _cols[(_s, _e)] = _nc[node]
+                        _o = _node_off.get(node)
+                        if _o is not None:
+                            # the frame moves with the span's 5' end
+                            _d = (_s - _o[0]) if _st == "+" else (_o[1] - _e)
+                            _frames[(_s, _e)] = (_o[3] - _d) % 3
+                    _note = _pd.frame_note(_spans, _frame_chains.get(f"{gene}#{cluster_index}", []), _frame_genome, _trims, _frames, _cols)
+                    if _note:
+                        splice_flags = " | ".join(x for x in (splice_flags, _note) if x)
+                _cds_parts = {}
                 for node in nodes:
                     gff_parent, gff_start, gff_end, gff_frame = gff_data[node]
                     gff_start, gff_end = row_spans.get((gene, cluster_index, node), (gff_start, gff_end))
+                    # segment lines keep the splice-site borders; the codon trim at frame breaks goes in CDS lines
+                    if _trims:
+                        _cds_parts[(gff_start, gff_end)] = (gff_parent, gff_frame)
                     gff_result[gff_parent].append((
                         gff_start,
                         f"{gff_parent}\tSapphyre\t{feature_type}\t{gff_start}\t{gff_end}\t.\t{gff_frame}\t.\tID={cluster_name};Name={cluster_name};{note_attr}",
@@ -1500,6 +1567,22 @@ def do_folder(input_folder, args):
                     this_parent = this_parent or gff_parent
                     lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                     highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
+                if _cds_parts:
+                    # one CDS line per segment of the row, trimmed where frame_note trimmed it; phase from the first exon's hit frame and the
+                    # cumulative trimmed length (the trimmed exons read in one frame, as merge's protein does)
+                    _plus = next(iter(_cds_parts.values()))[1] == "+"
+                    _order = sorted(_cds_parts, key=lambda x: x[0], reverse=not _plus)
+                    _k0 = _frames.get(_order[0], 0) or 0
+                    _done = 0
+                    for _seg in _order:
+                        _par, _str = _cds_parts[_seg]
+                        _a, _b = _trims.get(_seg, _seg)
+                        _phase = _k0 if _done == 0 else (3 - ((_done - _k0) % 3)) % 3
+                        gff_result[_par].append((
+                            _a,
+                            f"{_par}\tSapphyre\tCDS\t{_a}\t{_b}\t.\t{_str}\t{_phase}\tParent={cluster_name};",
+                        ))
+                        _done += _b - _a + 1
 
                 csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags}\n")
 
