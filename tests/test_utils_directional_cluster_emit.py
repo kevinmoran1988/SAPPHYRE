@@ -113,3 +113,19 @@ def test_module_slot_stands_with_the_partner_a_container_reads_through(monkeypat
     a.module_slot = None
     kept, _ = emit._evict_subset_fragments([a, b, host], None, ref_columns=None)
     assert a not in kept
+
+
+def test_whole_gene_tandem_copies_give_one_row_per_copy():
+    # Hylyphantes graminicola mDscam locus 21: shared first exon, two tandem copies of the gene body, shared C-terminal
+    # exon (RNA: first exon splices into either copy, both copies splice into the C-terminus, no copy-to-copy read).
+    # Each copy is longer than the gap between them, so the far exons of copy X lie nearer copy Y's anchor exon;
+    # rows must still pick every slot from one copy (no X/Y staircase hybrids).
+    layout = {"s": (1, 0, 29, 500, None), "c": (12, 180, 200, 1300, None)}
+    for k in range(5):
+        layout[f"x{k}"] = (2 + k, 30 + 30 * k, 59 + 30 * k, 1000 + 20 * k, k)
+        layout[f"y{k}"] = (7 + k, 30 + 30 * k, 59 + 30 * k, 1113 + 15 * k, k)
+    rows = _strand_rows(layout, 1, False)
+    assert sorted(r[2] for r in rows) == [
+        ("c", "s", "x0", "x1", "x2", "x3", "x4"), ("c", "s", "y0", "y1", "y2", "y3", "y4")]
+    # which copy is BASE follows genomic order (lowest start), not reading order, so compare contents only
+    assert sorted(r[2] for r in _strand_rows(layout, -1, False)) == sorted(r[2] for r in rows)
