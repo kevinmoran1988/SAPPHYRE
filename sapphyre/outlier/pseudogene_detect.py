@@ -770,61 +770,6 @@ def _gff_offsets(gff_path):
     return offsets
 
 
-def _exonfill_phase_jumps(results, exonfill_dir, gff_path=None):
-    """Junctions per (family, cluster_idx) where an exon is read from an offset the exon before it does not leave,
-    (offset - length) % 3, and no frameshift is recorded there: the row skips an exon whose length is not a multiple
-    of 3, or reads an exon out of register. The offset is (3 - phase) % 3 from refined.tsv, or the coords GFF frame
-    where exonfill has no phase. Rows with no chain of their own are not read."""
-    path = os.path.join(exonfill_dir, "exonfill.refined.tsv")
-    if not _work_has(path):
-        return {}
-    want = {(r.family, r.cluster_idx) for r in results}
-    alt_row = {}
-    alt_path = os.path.join(exonfill_dir, "exonfill.alt_rows.tsv")
-    if _work_has(alt_path):
-        with _work_open(alt_path) as fp:
-            alt_row = dict(line.rstrip("\n").split("\t") for line in fp if "\t" in line)
-    gff_off = _gff_offsets(gff_path)
-    exons = defaultdict(dict)       # chain -> {exon index: (refined start, refined end, offset or -1)}
-    exon_spans = defaultdict(dict)  # chain -> {exon index: (scaffold, start, end)} as exonscores.tsv has them
-    with _work_open(path) as fp:
-        for line in fp:
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 14 or "#" not in f[0] or "#r" in f[0]:
-                continue
-            j, start, end, phase = int(f[3]), int(f[6]), int(f[7]), int(f[10])
-            off = (3 - phase) % 3 if phase >= 0 else gff_off.get((f[0].split("#", 1)[0], f[1], start, end), -1)
-            exons[f[0]][j] = (start, end, off)
-            exon_spans[f[0]][j] = (f[1], int(f[4]), int(f[5]))
-    _, jx_spans = _junction_spans(exonfill_dir, exon_spans)
-    fs_at = defaultdict(set)        # chain -> {(exon index, next exon index)} with a frameshift recorded
-    index_of = {}                   # chain -> {(scaffold, start, end): exon index}
-    dis_path = os.path.join(exonfill_dir, "exonfill.disablements.tsv")
-    if _work_has(dis_path):
-        with _work_open(dis_path) as fp:
-            for line in fp:
-                f = line.rstrip("\n").split("\t")
-                if len(f) >= 8 and f[4] == "fs" and f[3] in jx_spans and f[0] in exon_spans:
-                    if f[0] not in index_of:
-                        index_of[f[0]] = {v: k for k, v in exon_spans[f[0]].items()}
-                    a, b = (index_of[f[0]].get(s) for s in jx_spans[f[3]])
-                    if a is not None and b is not None:
-                        fs_at[f[0]].add((a, b))
-    out = Counter()
-    for cid, xs in exons.items():
-        fam, rest = cid.split("#", 1)
-        key = (fam, alt_row.get(cid, rest.split("@")[0]))
-        if key not in want:
-            continue
-        for j in sorted(xs):
-            if j + 1 not in xs or (j, j + 1) in fs_at[cid]:
-                continue
-            (s0, e0, o0), (_, _, o1) = xs[j], xs[j + 1]
-            if o0 >= 0 and o1 >= 0 and (o0 - (e0 - s0 + 1)) % 3 != o1:
-                out[key] += 1
-    return dict(out)
-
-
 def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
     """Findings per (family, cluster_idx) from exonfill's alignments:
     frameshifts, stops and non-canonical introns on the refined junction paths
@@ -936,6 +881,151 @@ def _exonfill_findings(results, exonfill_dir, gff_nodes, genome=None):
 # ---------------------------------------------------------------------------
 # Pipeline entry point
 # ---------------------------------------------------------------------------
+
+_STOPS = {"TAA", "TAG", "TGA"}
+_COMP_NT = str.maketrans("ACGTN", "TGCAN")
+FRAME_MICRO_INTRON = 30   # an intron shorter than this (or exons that overlap) is a micro_intron
+
+
+def _frame_walk(seqs):
+    """Exons in coding order -> (frame breaks, exons with a stop in their frame). Dynamic programming over each exon's reading frame:
+    cost 1 per junction where the next exon cannot continue the frame and 1 per stop inside an exon in its frame; the last codon of the
+    last exon may be the gene's stop. Breaks are given as the index of the exon after the break."""
+    n = len(seqs)
+    def stops(j, f):
+        cod = [seqs[j][i:i + 3] for i in range(f, len(seqs[j]) - 2, 3)]
+        if j == n - 1 and cod:
+            cod = cod[:-1]
+        return sum(c in _STOPS for c in cod)
+    cost = [[stops(j, f) for f in range(3)] for j in range(n)]
+    D = [[(cost[0][f], 0, None) for f in range(3)]]   # (total, breaks, previous frame)
+    for j in range(1, n):
+        row = []
+        for f in range(3):
+            best = None
+            for g in range(3):
+                t, b, _ = D[j - 1][g]
+                br = 0 if f == (3 - (len(seqs[j - 1]) - g) % 3) % 3 else 1
+                cand = (t + br + cost[j][f], b + br, g)
+                if best is None or cand[:2] < best[:2]:
+                    best = cand
+            row.append(best)
+        D.append(row)
+    f = min(range(3), key=lambda x: D[-1][x][:2])
+    path = [f]
+    for j in range(n - 1, 0, -1):
+        f = D[j][f][2]
+        path.append(f)
+    path = path[::-1]
+    breaks = [j for j in range(1, n) if path[j] != (3 - (len(seqs[j - 1]) - path[j - 1]) % 3) % 3]
+    return breaks, [j for j in range(n) if cost[j][path[j]] > 0], path
+
+
+def exon_chains(work_dir):
+    """exonfill's final chains, {row id: [(start, end, k1, k2), ...]} (exonfill.chains.tsv in work)."""
+    chains = defaultdict(list)
+    path = os.path.join(work_dir, "exonfill.chains.tsv")
+    if _work_has(path):
+        with _work_open(path) as fp:
+            for line in fp:
+                q = line.rstrip("\n").split("\t")
+                if q[0] == "E" and len(q) > 5:
+                    chains[q[1]].append((int(q[2]), int(q[3]), int(q[4]), int(q[5])))
+    return chains
+
+
+def frame_note(spans, chain, genome, trims=None, frames=None, cols=None):
+    """Frame notes for a row. spans = the row's final GFF exons [(scaffold, strand, start, end)]; chain = its exonfill chain
+    [(start, end, k1, k2)] or []. When the exons, spliced in coding order and read in one frame, hit stop codons: notes naming the
+    kind of break, any that apply, joined by ';' (no commas: the note goes in a CSV field):
+      frame_break:N             N junctions where the next exon cannot continue the frame (merge's protein restarts there on the exon's own frame)
+      frame_break_gap:n1/n2..   profile nodes skipped at each break ('?' without a chain); >= 10 = likely missing exon
+      stop_in_exon:N            N exons with a stop codon inside their own frame
+      out_of_order              the row's exons are not in profile order along the genome
+      micro_intron:N            N introns under FRAME_MICRO_INTRON nt, or overlapping exons
+      stops_unexplained         reads with stops, none of the above found
+    Returns "" when the row reads in frame or sits on more than one scaffold or strand.
+    With a dict as trims, each frame break also fills trims[(start, end)] = (new start, new end) for the two
+    exons at the break: the exon before loses the 1-2 bases of its open codon, the exon after loses the bases before its own frame, so the
+    GFF exons read in one frame through the break (as merge's protein does).
+    frames = {(start, end): nt from the exon's 5' end to its first codon (the hit's frame)}: when given, the trims follow merge's own rule
+    (exonfill_place._row_cds): the reading continues from exon to exon; where an exon's own frame is not the one the reading arrives in,
+    the open codon is dropped and the exon is read from its own frame. Exons without a frame continue the reading.
+    cols = {(start, end): first alignment column of the exon's residues in exonfill's MSA}: merge orders a row's exons by that column,
+    so an exon starting in an earlier column than the exon before it (in coding order along the genome) makes the row out_of_order (merge's
+    protein then runs in a different exon order from the GFF), as does the exonfill-chain check."""
+    if genome is None or not spans or len({(x[0], x[1]) for x in spans}) > 1:
+        return ""
+    sc, strand = spans[0][0], spans[0][1]
+    plus = strand == "+"
+    ex = sorted({(a, b) for _, _, a, b in spans}, key=lambda x: x[0], reverse=not plus)
+    try:
+        seqs = []
+        for a, b in ex:
+            s = genome.fetch(sc, a, b).upper()
+            seqs.append(s if plus else s.translate(_COMP_NT)[::-1])
+    except Exception:
+        return ""
+    whole = "".join(seqs)
+    if min(sum(whole[i:i + 3] in _STOPS for i in range(f, len(whole) - 5, 3)) for f in range(3)) == 0:
+        return ""
+    notes = []
+    breaks, stop_ex, fpath = _frame_walk(seqs)
+    cut = {j: [0, 0] for j in range(len(ex))}   # bases off the coding start, off the coding end
+    if frames:
+        # merge's own rule (exonfill_place._row_cds): breaks are where an exon's hit frame is not the frame the reading arrives in;
+        # the notes then describe the row as merge reads it: frame breaks there, stops left in that reading
+        k0 = k = frames.get(ex[0], 0) or 0
+        breaks = []
+        for j in range(1, len(ex)):
+            left = (len(seqs[j - 1]) - k) % 3
+            arrive = (3 - left) % 3
+            own = frames.get(ex[j])
+            if own is None or own == arrive:
+                k = arrive
+                continue
+            breaks.append(j)
+            cut[j - 1][1], cut[j][0], k = left, own, own
+        trimmed = [sq[cut[j][0]:len(sq) - cut[j][1]] for j, sq in enumerate(seqs)]
+        owner = [j for j, sq in enumerate(trimmed) for _ in sq]
+        read = "".join(trimmed)
+        last = len(read) - (len(read) - k0) % 3 - 3     # the gene's stop codon may end the row
+        stop_ex = sorted({owner[i] for i in range(k0, len(read) - 2, 3) if read[i:i + 3] in _STOPS and i < last})
+    else:
+        for j in breaks:
+            cut[j - 1][1] = (len(seqs[j - 1]) - fpath[j - 1]) % 3
+            cut[j][0] = fpath[j]
+    if trims is not None:
+        for j, (c5, c3) in cut.items():
+            if not (c5 or c3):
+                continue
+            a, b = ex[j]
+            na, nb = (a + c5, b - c3) if plus else (a + c3, b - c5)
+            if nb - na + 1 >= 3:
+                trims[(a, b)] = (na, nb)
+    def node_of(e):
+        if not chain:
+            return None
+        best = max(chain, key=lambda x: min(e[1], x[1]) - max(e[0], x[0]))
+        return best if min(e[1], best[1]) - max(e[0], best[0]) >= 0 else None
+    nodes = [node_of(e) for e in ex]
+    if breaks:
+        gaps = [str(max(0, nodes[j][2] - nodes[j - 1][3] - 1)) if (nodes[j - 1] and nodes[j]) else "?" for j in breaks]
+        notes += [f"frame_break:{len(breaks)}", "frame_break_gap:" + "/".join(gaps)]
+    if stop_ex:
+        notes.append(f"stop_in_exon:{len(stop_ex)}")
+    by_chain = all(nodes) and any(nodes[j + 1][2] < nodes[j][2] - 5 for j in range(len(nodes) - 1))
+    cc = [cols.get(e) for e in ex] if cols else []
+    cc = [x for x in cc if x is not None]
+    by_cols = any(cc[j + 1] < cc[j] for j in range(len(cc) - 1))
+    if by_chain or by_cols:
+        notes.append("out_of_order")
+    introns = [(ex[j + 1][0] - ex[j][1] - 1) if plus else (ex[j][0] - ex[j + 1][1] - 1) for j in range(len(ex) - 1)]
+    micro = sum(1 for x in introns if x < FRAME_MICRO_INTRON)
+    if micro:
+        notes.append(f"micro_intron:{micro}")
+    return ";".join(notes) or "stops_unexplained"
+
 
 def run(
     gff_path: str,
@@ -1063,21 +1153,9 @@ def run(
             "fragment" if r.current_label == "Fragment" else "")
         if f is None:
             continue
-        parts = []
+        # frame breaks are noted by merge (frame_note) on the final GFF spans, not here
         if f.flags():
-            parts.append(f.flags())
-        if f.flags(gap=True):
-            parts.append("gap " + f.flags(gap=True))
-        if parts:
-            gap_by_cid[r.cluster_id] = " | ".join(parts)
-    # phase jumps go to splice_flags only: the row is wrong there, not the gene disabled
-    jumps = _exonfill_phase_jumps(results, exonfill_dir, gff_path)
-    n_jump = 0
-    for r in results:
-        n = jumps.get((r.family, r.cluster_idx))
-        if n:
-            n_jump += 1
-            gap_by_cid[r.cluster_id] = " | ".join(p for p in (gap_by_cid.get(r.cluster_id, ""), f"phase_jump:{n}") if p)
+            gap_by_cid[r.cluster_id] = f.flags()
 
     # Tag rows: set pseudogenic + contained_in. File mode re-reads the CSV;
     # in-memory mode mutates the passed rows/fieldnames.
@@ -1127,6 +1205,6 @@ def run(
     tagged, breakdown = _tag_breakdown(tags)
     logv(f"Pseudogene detect: {len(results)} clusters analyzed, "
         f"{tagged} tagged pseudogenic ({breakdown}; exonfill alignments), "
-        f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped, {n_jump} with a phase jump (splice_flags).")
+        f"{len(dead_end_cids)} dead-end C-terminal isoforms dropped, frame notes are added by merge.")
 
     return (target_rows, fieldnames) if in_memory else True

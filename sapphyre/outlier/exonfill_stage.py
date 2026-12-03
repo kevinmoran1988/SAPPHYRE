@@ -9,6 +9,7 @@ The stage's output (aa, nt, GFF, cluster CSV) goes one level up (exonfill_place)
 """
 import bisect
 import csv
+import json
 from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
@@ -237,6 +238,12 @@ class _Scaffold:
             if start - 1 <= a and b <= start - 1 + len(piece):
                 return piece[a - start + 1:b - start + 1]
         return self.genome.fetch(self.name, a + 1, b)
+
+
+def _exonfill_env_opts():
+    """Extra exonfill options from SAPPHYRE_EXONFILL_OPTS, a JSON object of sapphyre_tools exonfill option names and numbers
+    (for example {"frame_rescue": 1, "rescue_hmm": 1}); none when unset. Unknown names stop exonfill with an error."""
+    return {k: float(v) for k, v in json.loads(os.environ.get("SAPPHYRE_EXONFILL_OPTS", "{}")).items()}
 
 
 def _fetch_regions(genome, chains):
@@ -475,7 +482,8 @@ def do_folder(folder, args, sub_dir):
         exonfill_run(os.path.join(out, "models.bhmm"), chains, {sc: (v.length, v.segs) for sc, v in seqs.items()},
                      os.path.join(out, "exonfill"), {"cpu": float(max(1, args.processes)), "table": float(args.table),
                                                      "flank": float(FLANK), "flank_rounds": float(FLANK_ROUNDS),
-                                                     "alt_score_ratio": ALT_SCORE_RATIO})
+                                                     "alt_score_ratio": ALT_SCORE_RATIO,
+                                                     **_exonfill_env_opts()})
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
