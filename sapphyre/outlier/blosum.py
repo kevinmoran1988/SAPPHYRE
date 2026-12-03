@@ -307,7 +307,7 @@ def _theil_sen(xs, ys, samples=4000) -> tuple:
     return median([ys[i] - slope * xs[i] for i in range(n)]), slope
 
 
-def calibrate_fence(samples, k):
+def calibrate_fence(samples, k, skew_anchor=True):
     """Fit how far this taxon sits from its own reference clouds.
 
     A reference cloud tells you what one of its members looks like, not what a
@@ -316,6 +316,12 @@ def calibrate_fence(samples, k):
     That offset is measurable: most candidates are real, so a robust fit of
     candidate distance on member distance recovers it. Returns the fitted
     (intercept, slope, slack), or None if there is too little to fit.
+
+    skew_anchor enables the lower-quartile anchor for junk-heavy read libraries.
+    Genome runs pass False: their candidates sit so close to the references that
+    the lower tail piles up against a floor (q05 ~ q25), which reads as skew and
+    drives the anchored slack to about zero (vertebrate ODB12: ~440 real genes
+    lost per genome in 14 of 30 genomes).
     """
     usable = [(m, d) for m, d in samples if not scalar_isnan(m) and not scalar_isnan(d)]
     if len(usable) < MIN_CALIBRATION_WINDOWS:
@@ -329,7 +335,7 @@ def calibrate_fence(samples, k):
     residuals = [y - (intercept + slope * x) for x, y in usable]
     centre = median(residuals)
     spread = median([abs(residual - centre) for residual in residuals])
-    if len(residuals) >= SKEW_MIN_WINDOWS:
+    if skew_anchor and len(residuals) >= SKEW_MIN_WINDOWS:
         q05, q25 = quantile(residuals, [0.05, 0.25])
         if q25 > q05 and (centre - q25) / (q25 - q05) > SKEW_LIMIT:
             # Junk is past half the windows, so the median sits in it: anchor on the lower quartile instead.
@@ -1032,7 +1038,8 @@ def do_folder(folder, args, is_genome, gene_source):
     ):
         if gene_samples:
             samples.extend(gene_samples)
-    blosum.calibration = calibrate_fence(samples, args.calibration_k)
+    # The junk-skew anchor is for read libraries; genome runs keep median + k sigma.
+    blosum.calibration = calibrate_fence(samples, args.calibration_k, skew_anchor=not is_genome)
     if blosum.calibration is None:
         logv(
             f"Fence calibration: {len(samples)} windows is under "
