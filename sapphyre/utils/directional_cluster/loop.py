@@ -1280,21 +1280,6 @@ def cluster_ids(
             if _try_fragment_frontier_eviction(rec, current_rec):
                 continue
 
-            # a record filling columns the frontier skipped, new to the cluster, not restarting at its origin
-            # and within the cluster's reach of the frontier, is the exon the frontier jumped over
-            if (rec.seq_data_coords and rec.max_data_col <= current_rec.max_data_col
-                    and rec.min_data_col > min(cluster_coords) + _CONTAINMENT_EDGE_TOL
-                    and len(rec.seq_data_coords - cluster_coords) >= 0.90 * len(rec.seq_data_coords)
-                    and rec.genomic_start is not None and current_rec.genomic_start is not None
-                    and abs(rec.genomic_start - current_rec.genomic_start)
-                    <= _genomic_reach([m.rec for m in members_meta], rec.parent)):
-                frontier = current_rec
-                accept(rec, role="extending", direction=current_direction)
-                last_rec = frontier
-                _dbg("  => GAP FILL %s (columns %d-%d behind frontier %s, new to the cluster)",
-                     rec_name, rec.min_data_col, rec.max_data_col, _bare(frontier.node))
-                continue
-
             sizes = sorted(len(m.rec.seq_data_coords) for m in members_meta)
             if _stray_by_lookahead(rec, idx, len(rec.seq_data_coords) < 0.50 * sizes[len(sizes) // 2],
                                    "neither extends nor overlaps"):

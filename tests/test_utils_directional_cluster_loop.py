@@ -149,18 +149,15 @@ def test_join_past_the_gap_cap_needs_the_genome_to_put_the_exon_next():
     assert set(kicks) == {"NODE_102"}
 
 
-def test_exon_filling_columns_the_frontier_skipped_joins_within_reach():
-    # 103 fills columns 40-140 the walk jumped over, 1 kb past the frontier in the genome
+def test_record_behind_the_frontier_downstream_does_not_join():
+    # 103 holds columns 40-140, which the cluster skipped, but lies 1 kb past the frontier in the genome: an exon of
+    # those columns would lie between 100 and 101, so 103 starts the next copy and stays out of this cluster
     walk = [_sparse_rec(100, set(range(0, 31)), 1000, 400), _sparse_rec(101, set(range(150, 171)), 2000, 400),
             _sparse_rec(102, set(range(300, 391)), 3000, 400)]
     res, _, _ = _cluster_ids_pass1("g", walk + [_sparse_rec(103, set(range(40, 141)), 4000, 400)],
                                    200, 150, set(range(400)), 400)
-    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102", "NODE_103"]]
-    # 27 kb past the frontier: another locus's exon
-    res, kicks, _ = _cluster_ids_pass1("g", walk + [_sparse_rec(103, set(range(40, 141)), 30000, 400)],
-                                       200, 150, set(range(400)), 400)
-    assert sorted(sorted(cr.node_set) for cr in res) == [["NODE_100", "NODE_101", "NODE_102"]]
-    assert set(kicks) == {"NODE_103"}
+    assert {"NODE_100", "NODE_101", "NODE_102"} in [cr.node_set for cr in res]
+    assert not any("NODE_103" in cr.node_set and "NODE_102" in cr.node_set for cr in res)
 
 
 def _read_through_walk(donor):
