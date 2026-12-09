@@ -1177,13 +1177,16 @@ def _gene_starts(order, pos_of, spans_of):
     return starts
 
 
-def _locus_table(cluster):
+def _locus_table(cluster, per_hit=False):
     """Loci of a cluster (primary nodes overlapping by over half the shorter): locus per id(hit),
-    first start, per-profile model span and per-family best score."""
+    first start, per-profile model span and per-family best score.
+
+    per_hit: start from single hits rather than genome chunks, so two hits of one chunk that do not
+    overlap stay apart (a chunk can hold the end of one copy and the start of the next)."""
     by_node: dict[int, list[Hit]] = defaultdict(list)
     for h in cluster:
         if h.chomp_start is not None and h.chomp_end is not None:
-            by_node[get_primary_node_int(h)].append(h)
+            by_node[id(h) if per_hit else get_primary_node_int(h)].append(h)
     extent = {
         node: (min(h.chomp_start for h in hs), max(h.chomp_end for h in hs))
         for node, hs in by_node.items()
@@ -1277,7 +1280,7 @@ def split_clusters_on_copy_ends(
     """
     out: list[list[Hit]] = []
     for cluster in clusters:
-        locus_of, pos_of, spans_of, fam_of = _locus_table(cluster)
+        locus_of, pos_of, spans_of, fam_of = _locus_table(cluster, per_hit=True)
         reverse = bool(cluster) and cluster[0].strand == "-"
         order = sorted(pos_of, key=pos_of.get, reverse=reverse)
         if len(order) < 2:
