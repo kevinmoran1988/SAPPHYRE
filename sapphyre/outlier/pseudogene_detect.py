@@ -753,7 +753,7 @@ def _gff_offsets(gff_path):
             p = line.rstrip("\n").split("\t")
             if len(p) < 9 or p[2] != "exon":
                 continue
-            m = re.search(r"Note=(-?\d)(?:;|$)", p[8]) or re.search(r"frame=(-?\d)", p[8])
+            m = re.search(r"Note=(-?\d)(?:[;,]|$)", p[8]) or re.search(r"frame=(-?\d)", p[8])
             parent = re.search(r"Parent=([^;]+)", p[8])
             if not m or not parent:
                 continue

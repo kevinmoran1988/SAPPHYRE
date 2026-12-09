@@ -1454,7 +1454,8 @@ def do_folder(input_folder, args):
                     _q = _line.rstrip("\n").split("\t")
                     if len(_q) < 9 or _q[2] != "exon" or "Name=" not in _q[8]:
                         continue
-                    _m = re.search(r"Note=(-?\d)(?:;|$)", _q[8]) or re.search(r"frame=(-?\d)", _q[8])
+                    # the hit frame is Note's first field: reporter writes Note=<frame>[,Chromosome|,Mitochondrial|,Plasmid]
+                    _m = re.search(r"Note=(-?\d)(?:[;,]|$)", _q[8]) or re.search(r"frame=(-?\d)", _q[8])
                     if not _m:
                         continue
                     _fr, _a, _b = abs(int(_m.group(1))), int(_q[3]), int(_q[4])
