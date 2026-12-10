@@ -776,14 +776,20 @@ def cluster_ids(
                 # A record that restarts at the cluster's origin is the next copy
                 # even when it reaches past the frontier: a whole copy after a
                 # fragmented one ends past the fragments.
+                #
+                # A record that reaches no column past the cluster's last is not
+                # an extension whatever it re-covers: classify_candidate's
+                # `extends` comes from span overlap and any new column, interior
+                # holes included, which a sparse record over a wide MSA nearly
+                # always has.
                 cluster_max = max(cluster_coords) if cluster_coords else -1
                 recover = (len(rec.seq_data_coords & cluster_coords)
                            / max(1, len(rec.seq_data_coords)))
                 restarts = (rec.min_data_col is not None and cluster_coords
                             and rec.min_data_col <= min(cluster_coords) + _CONTAINMENT_EDGE_TOL)
-                if (recover >= 0.55
-                        and rec.max_data_col is not None
-                        and (rec.max_data_col <= cluster_max or restarts)
+                advances = rec.max_data_col is not None and rec.max_data_col > cluster_max
+                if (rec.max_data_col is not None
+                        and (not advances or (recover >= 0.55 and restarts))
                         and not _is_module_of_any(
                             rec, [m.rec for m in members_meta],
                             median_ref_length,
@@ -796,8 +802,8 @@ def cluster_ids(
                         continue
                     _dbg("  => PATH C COPY BREAK %s (re-covers %.2f, %s, not a "
                          "module -- next tandem copy)", rec_name, recover,
-                         "restarts at the cluster origin" if restarts
-                         else f"no MSA advance past {cluster_max}")
+                         f"no MSA advance past {cluster_max}" if not advances
+                         else "restarts at the cluster origin")
                     break_and_seed(rec)
                     continue
                 _dbg("  => PATH C accept %s (advances frontier past %d)",
