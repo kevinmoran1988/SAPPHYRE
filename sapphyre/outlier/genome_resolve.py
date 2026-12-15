@@ -352,6 +352,8 @@ def _resolve_gene(
             gene.removesuffix(".gz"), candidates, node_to_gff_data, reference_cluster_data,
             median(ref_lens), alignment_len, output_csv=True,
             ref_columns=ref_consensus,
+            # final walk only: the BLOSUM filter's walk (blosum.py) keeps the old rewind
+            jump_rewind=True,
         )
     finally:
         set_read_through_context(None, None)

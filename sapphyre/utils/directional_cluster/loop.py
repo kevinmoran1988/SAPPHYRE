@@ -37,6 +37,7 @@ def cluster_ids(
     fragment_ratio=0.90,
     wall_positions=None,
     ref_columns=None,
+    jump_rewind=False,
 ):
     """Cluster ids by directional + overlap rules using classify-then-route.
 
@@ -68,6 +69,8 @@ def cluster_ids(
     # accept; if the break-trigger fits, commit, otherwise restore.
     # Chaining (deeper rewinds) is disabled on purpose.
     _REWIND_MAX_DEPTH = 1
+    # columns a frontier must have jumped past the cluster for the rewind to drop it
+    _JUMP_MIN_GAP = 20
     # Frontier-spike eviction is skipped on tiny clusters, where a
     # disjoint frontier is more likely real structure than a stray.
     _MIN_SPIKE_EVICT_MEMBERS = 3
@@ -534,6 +537,41 @@ def cluster_ids(
                     return rec.genomic_start >= rolled_rec.genomic_start
                 return rec.genomic_start <= rolled_rec.genomic_start
 
+            # True if the dropped frontier was a jump ahead: it left a column gap
+            # of at least _JUMP_MIN_GAP past the cluster it joined, `rec` lies in
+            # those skipped columns (not past the dropped rec's end), carries more
+            # columns than the dropped rec, and both sit within the cluster's
+            # genomic reach. Then the dropped rec, not `rec`, is the misfit: a
+            # short weak hit placed too far on in the alignment, with the real
+            # exon it jumped over arriving behind it. A next copy's first exon
+            # does not fill a gap the frontier skipped, so this keeps 344cd83d.
+            def _jumped_ahead(dropped, r_direction):
+                if not cluster_coords or not dropped.seq_data_coords or not rec.seq_data_coords:
+                    return False
+                if len(dropped.seq_data_coords) >= len(rec.seq_data_coords):
+                    return False
+                if (dropped.genomic_start is None or rec.genomic_start is None
+                        or dropped.parent != rec.parent
+                        or abs(rec.genomic_start - dropped.genomic_start)
+                        > _genomic_reach([m.rec for m in members_meta] + [dropped], rec.parent)):
+                    return False
+                if (r_direction or current_direction or "forward") == "reverse":
+                    edge = min(cluster_coords)
+                    gap = edge - dropped.max_data_col
+                    inside = (rec.max_data_col < edge + _CONTAINMENT_EDGE_TOL
+                              and rec.min_data_col >= dropped.min_data_col)
+                else:
+                    edge = max(cluster_coords)
+                    gap = dropped.min_data_col - edge
+                    inside = (rec.min_data_col > edge - _CONTAINMENT_EDGE_TOL
+                              and rec.max_data_col <= dropped.max_data_col)
+                if gap < _JUMP_MIN_GAP or not inside:
+                    return False
+                _dbg("  jump-ahead frontier %s (MSA %d-%d, %d cols) skipped %d columns that %s fills",
+                     _bare(dropped.node), dropped.min_data_col, dropped.max_data_col,
+                     len(dropped.seq_data_coords), gap, _bare(rec.node))
+                return True
+
             rolled = []
             snaps = []
             for _ in range(_REWIND_MAX_DEPTH):
@@ -551,10 +589,13 @@ def cluster_ids(
                     min_new_coverage, median_ref_length,
                 )
                 # Commit the rewind only if `rec` now passes as a clean PATH A
-                # extension AND precedes the dropped rec in reading order; other
-                # routings need more state, so conservatively don't commit.
+                # extension AND precedes the dropped rec in reading order, or the
+                # dropped rec jumped the frontier ahead over the columns `rec`
+                # fills; other routings need more state, so conservatively don't commit.
                 if (r_extends and not r_overlaps
-                        and _precedes_in_reading_order(undone)):
+                        and (_precedes_in_reading_order(undone)
+                             or (jump_rewind and len(rolled) == 1
+                                 and _jumped_ahead(undone, r_direction)))):
                     return (r_extends, r_overlaps, r_direction), rolled
             # No commit -- re-accept every rolled record in original order,
             # restoring each record's saved role and direction so a rolled-off

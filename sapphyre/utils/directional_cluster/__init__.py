@@ -96,7 +96,7 @@ __all__ = [
 
 def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
                  median_ref_len, alignment_len, max_id_distance=200,
-                 output_csv=False, ref_columns=None):
+                 output_csv=False, ref_columns=None, jump_rewind=False):
     """Build ClusterRecs, compute walls, and run cluster_ids for one gene.
 
     Returns the same ``(cluster_results, kicks, csv_data)`` tuple as
@@ -123,7 +123,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
         gene, ids, max_id_distance, max_gap_size,
         ref_coords, median_ref_len,
         output_csv=output_csv, wall_positions=wall_positions,
-        ref_columns=ref_columns,
+        ref_columns=ref_columns, jump_rewind=jump_rewind,
     )
 
 
