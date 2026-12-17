@@ -250,3 +250,41 @@ def test_short_spike_kept_when_next_does_not_continue():
     # exon 2 restarts at the cluster's first columns (a new copy), so the short jump is not a stray
     gene, _ = _short_spike_walk(150, 162, nxt_lo=20)
     assert "NODE_101" in gene.node_set
+
+
+def _walled(recs, wall_at):
+    walls = {"c1": {"+": sorted(wall_at), "-": []}}
+    res, _, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(300)), 300, wall_positions=walls)
+    return res
+
+
+def test_wall_bridged_for_the_next_exon():
+    # another gene's hit sits in the intron (a nested gene or a repeat-derived hit): exon 2 still joins
+    res = _walled([_walk_rec(100, 0, 149, 1000), _walk_rec(160, 150, 299, 9000)], [5000])
+    assert any({"NODE_100", "NODE_160"} <= cr.node_set for cr in res)
+
+
+def test_wall_breaks_a_gapped_extension():
+    # 20 columns past the cluster's edge is not the next exon: the wall still breaks the walk
+    recs = [_walk_rec(100, 0, 149, 1000), _walk_rec(160, 170, 299, 9000)]
+    assert not any({"NODE_100", "NODE_160"} <= cr.node_set for cr in _walled(recs, [5000]))
+    assert any({"NODE_100", "NODE_160"} <= cr.node_set for cr in _walled(recs, []))
+
+
+def test_wall_breaks_the_next_copy():
+    # the next copy restarts at column 0: separate across a wall
+    recs = [_walk_rec(100, 0, 299, 1000), _walk_rec(160, 0, 299, 9000)]
+    assert not any({"NODE_100", "NODE_160"} <= cr.node_set for cr in _walled(recs, [5000]))
+
+
+def test_wall_breaks_an_overlapping_extension():
+    # re-covers 20 of the cluster's columns (a clean extension otherwise): across a wall it is likely the next copy
+    recs = [_walk_rec(100, 0, 149, 1000), _walk_rec(160, 130, 299, 9000)]
+    assert not any({"NODE_100", "NODE_160"} <= cr.node_set for cr in _walled(recs, [5000]))
+    assert any({"NODE_100", "NODE_160"} <= cr.node_set for cr in _walled(recs, []))
+
+
+def test_wall_bridged_with_a_small_overlap():
+    # re-covers 3 columns: still the next exon
+    res = _walled([_walk_rec(100, 0, 149, 1000), _walk_rec(160, 147, 299, 9000)], [5000])
+    assert any({"NODE_100", "NODE_160"} <= cr.node_set for cr in res)

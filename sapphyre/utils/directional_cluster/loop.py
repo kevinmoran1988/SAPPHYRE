@@ -8,6 +8,7 @@ from .core import (
     _container_overhang, _data_block_summary, _is_pseudogenic_fragment,
     _tiling_fragment_partner,
     _SUB_GENE_FRACTION, _CONTAINMENT_EDGE_TOL, _MIN_MODULE_OVERLAP,
+    _WALL_BRIDGE_MAX_GAP_COLS, _WALL_BRIDGE_MAX_OVERLAP_COLS,
 )
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners,
@@ -303,6 +304,29 @@ def cluster_ids(
                     )
                 )
             )
+
+        def _wall_bridged(rec, frontier_rec):
+            """True if rec may cross a wall: a clean extension (as the classify
+            step would call it) in the cluster's direction that starts within
+            _WALL_BRIDGE_MAX_GAP_COLS MSA columns of the cluster's edge and
+            re-covers at most _WALL_BRIDGE_MAX_OVERLAP_COLS of its columns."""
+            if not cluster_coords or rec.min_data_col is None or rec.max_data_col is None:
+                return False
+            ext, ov, direction, _ = classify_candidate(
+                rec, [m.rec for m in members_meta], cluster_coords, frontier_rec,
+                current_direction, max_gap, max_candidate_overlap,
+                min_new_fraction, min_new_coverage, median_ref_length,
+                genome_gap=held_tail is None,
+            )
+            if not ext or ov or direction is None:
+                return False
+            if current_direction is not None and direction != current_direction:
+                return False
+            if direction == "forward":
+                gap = rec.min_data_col - max(cluster_coords)
+            else:
+                gap = min(cluster_coords) - rec.max_data_col
+            return -_WALL_BRIDGE_MAX_OVERLAP_COLS <= gap <= _WALL_BRIDGE_MAX_GAP_COLS
 
         def break_and_seed(rec):
             nonlocal cluster_index, held_stray, held_tail
@@ -631,7 +655,7 @@ def cluster_ids(
                 break_and_seed(rec)
                 continue
 
-            # ---- Wall enforcement (hard break) ----
+            # ---- Wall enforcement (hard break, except for the next exon) ----
             if (
                 wall_positions
                 and current_rec.genomic_start is not None
@@ -641,9 +665,12 @@ def cluster_ids(
                     current_rec.genomic_start, rec.genomic_start,
                 )
             ):
-                _dbg("  -> WALL between %s and %s -> BREAK", curr_name, rec_name)
-                break_and_seed(rec)
-                continue
+                if _wall_bridged(rec, current_rec):
+                    _dbg("  -> WALL between %s and %s BRIDGED (next exon)", curr_name, rec_name)
+                else:
+                    _dbg("  -> WALL between %s and %s -> BREAK", curr_name, rec_name)
+                    break_and_seed(rec)
+                    continue
 
             # ---- Forced pair override ----
             forced_pair_match = (

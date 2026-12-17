@@ -770,6 +770,14 @@ def _has_wall_between(wall_positions, left, right) -> bool:
 # caller (see set_wall_info). Without it every record outside cluster_recs is a wall.
 _WALL_INFO = {}
 MIN_WALL_SCORE = 20.0
+# A wall does not break the walk for the gene's next exon: a clean, in-direction
+# extension starting within this many MSA columns of the cluster's edge. Walls
+# are mostly repeat/ERV-derived hits of other families in the host's introns,
+# or genes nested in an intron (DHRSX/ZBED1).
+_WALL_BRIDGE_MAX_GAP_COLS = 10
+# ... and it may re-cover at most this many of the cluster's columns: family MSAs are wide and sparse, and an
+# overlapping hit past a wall is often the neighbouring tandem copy.
+_WALL_BRIDGE_MAX_OVERLAP_COLS = 5
 
 
 def set_wall_info(info):
