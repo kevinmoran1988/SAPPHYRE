@@ -771,8 +771,16 @@ def cluster_ids(
                 # re-covering second copy, not a continuation) and actually
                 # extends the walk past the frontier (not a terminal same-slot
                 # retread), and rec jumped a real span past the frontier.
+                # A jump past the alignment gap cap only reached the frontier
+                # through the genome-gap rule (classify_candidate), so it is
+                # checked as a spike even in a 1-2 member cluster.
+                far_jump = (rec.min_data_col is not None
+                            and current_rec.max_data_col is not None
+                            and rec.min_data_col - current_rec.max_data_col
+                            > max_gap)
                 if ((len(members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
-                     or len(rec.seq_data_coords) <= _SHORT_SPIKE_COLS)
+                     or len(rec.seq_data_coords) <= _SHORT_SPIKE_COLS
+                     or far_jump)
                         and not (rec.seq_data_coords & cluster_coords)
                         and spike_next is not None
                         and spike_next.parent == current_rec.parent
