@@ -50,9 +50,9 @@ def test_log_resolved_consensus_alt_splice_log(monkeypatch, tmp_path):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(gr, "_resolve_gene", fake)
-    assert gr.log_resolved_consensus("g1", debug=1) == ("g1", [])
-    assert gr.log_resolved_consensus("g2", debug=2) == ("g2", ["gene g2"])
-    assert gr.log_resolved_consensus("g3", debug=2) == ("g3", ["gene g3"])
+    assert gr.log_resolved_consensus("g1", debug=1) == ("g1", [], [])
+    assert gr.log_resolved_consensus("g2", debug=2) == ("g2", ["gene g2"], [])
+    assert gr.log_resolved_consensus("g3", debug=2) == ("g3", ["gene g3"], [])
     assert asc._alt_splice_debug is False
     assert list(tmp_path.iterdir()) == []
 

@@ -7,6 +7,7 @@ from . import (
     blosum,
     cluster_consensus,
     genome_resolve,
+    scaffold_recheck,
     internal,
     reads_resolve,
     recover,
@@ -162,6 +163,7 @@ def main(argsobj):
 
             if is_genome:
                 logv("Detecting and Resolving Ambiguous Regions.")
+                resolve_input = from_folder
                 resolve_passed = genome_resolve.main(this_args, from_folder)
                 if not resolve_passed:
                     _abort()
@@ -173,6 +175,15 @@ def main(argsobj):
                 if not exonfill_stage.main(this_args, from_folder):
                     _abort()
                     return
+                approved, _why = scaffold_recheck.approve(folder, this_args)
+                logv("Scaffold recheck: " + (", ".join(f"{v} {k}" for k, v in _why.most_common()) or "nothing deferred"))
+                if approved:
+                    # the approved joins change the rows, so both stages are run again from resolve's own input
+                    for name in ("resolve", "exonfill"):
+                        rmtree(_folder_path(name), ignore_errors=True)
+                    if not genome_resolve.main(this_args, resolve_input, approved) or not exonfill_stage.main(this_args, from_folder):
+                        _abort()
+                        return
                 _mark_consumed(from_folder)
                 from_folder = "exonfill"
 

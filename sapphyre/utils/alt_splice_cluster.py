@@ -58,6 +58,22 @@ def _seed_iso_counts(isoforms):
     return counts
 
 
+_APPROVED = frozenset()   # (candidate node, kept node) joins scaffold_recheck approved for this gene
+_DEFERRED = {}            # (candidate node, kept node) -> (gap, share): refused for the kept share alone
+
+
+def set_approved_joins(pairs):
+    """Joins that skip the kept-share rule in the gene about to be clustered; starts its list of deferred ones."""
+    global _APPROVED
+    _APPROVED = frozenset(pairs)
+    _DEFERRED.clear()
+
+
+def take_deferred_joins():
+    """[(candidate node, kept node, gap, share)] of the last gene."""
+    return [(c, k, g, s) for (c, k), (g, s) in sorted(_DEFERRED.items())]
+
+
 def set_read_through_context(records, genome):
     """Records and genome of the gene about to be clustered (None, None: no read-through check)."""
     global _READ_THROUGH
@@ -492,9 +508,14 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
             c_rt, k_rt = rt
             share = len((kept_cols - k_rt) - (cand_cols - c_rt)) / len(host_cols - k_rt)
             _log("    host[%d] %s kept share %.2f without read-through (%d + %d cols)", di, mode, share, len(c_rt), len(k_rt))
+    short = None
     if n_kept < 2 and share < _TERM_MIN_KEPT_SHARE:
-        return False, "kept share %.2f < %.2f (%s)" % (
-            share, _TERM_MIN_KEPT_SHARE, "; ".join(s.node for s in kept))
+        pair = (_bare(cand["recs"][0].node), _bare(kept[0].node))
+        if pair not in _APPROVED:
+            short = "kept share %.2f < %.2f (%s)" % (
+                share, _TERM_MIN_KEPT_SHARE, "; ".join(s.node for s in kept))
+            if mode != "N" or not replaced or len(cand["recs"]) != 1 or cand["source"] != "cluster":
+                return False, short
     gap = None
     sgn = -1 if cand["strand"] == "-" else 1
     cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
@@ -549,6 +570,11 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
             replaced and inside_array and combined >= _TERM_ARRAY_MIN_COV):
         return False, "weaker than host (%.3f < %.3f * %.2f)" % (
             combined, host_cov, _TERM_MIN_HOST_RATIO)
+    if short:
+        # every other rule holds: judged again when exonfill has completed the scaffolds (outlier/scaffold_recheck.py)
+        if gap is not None:
+            _DEFERRED[pair] = (gap, share)
+        return False, short
     return True, (gap, combined, kept, replaced, cut)
 
 

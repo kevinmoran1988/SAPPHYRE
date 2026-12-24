@@ -26,7 +26,9 @@ from ..utils.directional_cluster import (
     take_cluster_debug_log,
 )
 # After directional_cluster, whose Pass 2 swap imports alt_splice_cluster.
-from ..utils.alt_splice_cluster import enable_alt_splice_debug, set_read_through_context, take_alt_splice_log
+from ..utils.alt_splice_cluster import (
+    enable_alt_splice_debug, set_approved_joins, set_read_through_context, take_alt_splice_log, take_deferred_joins,
+)
 
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
@@ -43,6 +45,7 @@ _RESOLVE_GFF_DATA = None
 # genome and record spans (name -> scaffold, start, end, strand) for Pass 2's read-through check
 _RESOLVE_GENOME = None
 _RESOLVE_LOCS = None
+_RESOLVE_APPROVED = frozenset()   # (gene, candidate node, kept node) joins from scaffold_recheck
 
 
 def _resolve_pool_init(node_to_gff_data):
@@ -242,12 +245,14 @@ def _is_module_pair(node_a, node_b, node_to_gff_data, min_size_ratio=0.75):
 def log_resolved_consensus(*args, debug=False, log_dir=None):
     """Resolve one gene; at -dd also return its buffered alt-splice log (per-host rejections at -ddd)."""
     enable_alt_splice_debug(debug)
+    gene = args[0].split(".aa.fa")[0]
+    set_approved_joins((c, k) for g, c, k in _RESOLVE_APPROVED if g == gene)
     try:
         result = _resolve_gene(*args, debug=debug, log_dir=log_dir)
     finally:
         alt_log = take_alt_splice_log()
         enable_alt_splice_debug(0)
-    return (*result, alt_log)
+    return (*result, alt_log, take_deferred_joins())
 
 
 def _resolve_gene(
@@ -752,8 +757,10 @@ def _resolve_gene(
     )
 
 
-def main(args, sub_dir):
-    """Run the genome resolve entry point."""
+def main(args, sub_dir, approved=frozenset()):
+    """Run the genome resolve entry point. approved: joins scaffold_recheck lets past the kept-share rule."""
+    global _RESOLVE_APPROVED
+    _RESOLVE_APPROVED = frozenset(approved)
     reset_lap()
 
     resolve_consensus = to_percent(args.resolve_consensus, "resolve_consensus")
@@ -876,6 +883,7 @@ def main(args, sub_dir):
     # scheduling.
     cluster_debug_by_gene = []
     alt_splice_by_gene = []
+    deferred = []
 
     for gene_arg, result in zip(arguments, results):
         gene_name = gene_arg[0]
@@ -883,8 +891,9 @@ def main(args, sub_dir):
             gene_log, gene_has_ambig, gene_has_no_resolution,
             gene_coverage_kick, gene_has_resolution, gene_kicked_seq,
             gene_csv_data, gene_trim_info, gene_kept_nodes,
-            gene_cluster_debug, gene_alt_splice,
+            gene_cluster_debug, gene_alt_splice, gene_deferred,
         ) = result
+        deferred.extend((gene_name.split(".aa.fa")[0], *d) for d in gene_deferred)
         log_output.extend(gene_log)
         if gene_trim_info:
             trim_info.update(gene_trim_info)
@@ -991,6 +1000,9 @@ def main(args, sub_dir):
                 fp.write(f"===== {gene_name} =====\n")
                 fp.write("\n".join(lines))
                 fp.write("\n\n")
+
+    with open(output_folder / "resolve_deferred.tsv", "w") as fp:
+        fp.writelines("%s\t%s\t%s\t%d\t%.3f\n" % d for d in deferred)
 
     if alt_splice_by_gene:
         with isal_gzip.open(path.join(log_dir, "alt_splice_resolve.log.gz"), "wt") as fp:
