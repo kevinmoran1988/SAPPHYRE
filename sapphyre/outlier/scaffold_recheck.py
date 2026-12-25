@@ -5,6 +5,8 @@ borrowing its neighbour's last exon (kept share under 20%), and the join is refu
 missed exon, but nothing looked at the refusal again. A refused alternative start is approved when
   - its own chain still ends with it: exonfill found no exon of its own after it;
   - the host's chain now has two or more exons after the exon it would replace;
+  - the host's row passes merge's coverage floor on its own after exonfill (a weaker one would be dropped there,
+    and the join would keep it only as a low-coverage copy);
   - its donor and the host's acceptor are in phase;
   - the genome after it holds nothing like the scaffold (reference profile, acceptor at the exon start), and no
     assembly gap where one could be hidden.
@@ -136,6 +138,12 @@ def approve(folder, args):
                 n = a["Name"].replace("%26%26", "&&")
                 loc[n] = (f[0], int(f[3]), int(f[4]), f[6])
                 by_gene[a.get("Parent")].append(n)
+    fill_cov = {}
+    fill = os.path.join(root, "outlier", "exonfill", "exonfill_clusters.csv")
+    if os.path.exists(fill):
+        for r in csv.DictReader(open(fill)):
+            fill_cov[(r["gene"].split(".aa.fa")[0], r["cluster_index"])] = float(r["cluster_coverage"] or 0)
+    floor = float(getattr(args, "cluster_min_coverage", 0.5) or 0.5)   # merge's coverage floor
     genome = DbGenome(folder)
     approved = set()
     per_gene = defaultdict(list)
@@ -184,6 +192,8 @@ def approve(folder, args):
                 best = max(best, len(ex) - first)
             if best < 2:
                 why["host scaffold still one exon"] += 1; continue
+            if max((fill_cov.get((gene, ck), 0.0) for ck, _ in row_of[(gene, kept)]), default=0.0) < floor:
+                why["host under the coverage floor"] += 1; continue
             if not _phase_matched((*cols[cand], loc[cand]), (*cols[kept], k_at), genome):
                 why["no phase-matched splice"] += 1; continue
             if plus:
