@@ -164,3 +164,27 @@ def test_split_trims_leave_no_column_uncovered_after_an_inversion():
             r.sequence = del_cols(r.sequence, cut)
             r.start, r.end = find_index_pair(r.sequence, "-")
     assert {i for r in recs for i, c in enumerate(r.sequence) if c != "-"} == set(range(100))
+
+
+def test_no_region_is_ruled_out_only_where_the_consensus_has_none():
+    """_may_have_region may say yes for nothing, never no for a region check_covered_bad_regions finds."""
+    import random
+    from sapphyre_tools import convert_consensus, dumb_consensus, find_index_pair
+    from sapphyre.outlier.genome_resolve import _may_have_region, check_covered_bad_regions
+    rng, ruled_out, regions = random.Random(7), 0, 0
+    for _ in range(3000):
+        width, base = 120, [rng.choice("ACGT") for _ in range(120)]
+        rows = []
+        for _ in range(rng.randint(1, 6)):
+            a = rng.randrange(0, 100)
+            b = rng.randint(a + 1, width)
+            noise = rng.choice((0, 0.05, 0.3))
+            rows.append("".join("-" if not a <= i < b or rng.random() < 0.05 else rng.choice("ACGT") if rng.random() < noise else c
+                                for i, c in enumerate(base)))
+        spans = [find_index_pair(r, "-") for r in rows]
+        found = check_covered_bad_regions(convert_consensus(rows, dumb_consensus(rows, 0.75, 0)), 7)[0] is not None
+        may = _may_have_region(rows, spans, 0.75, 7)
+        assert may or not found
+        ruled_out += not may
+        regions += found
+    assert ruled_out > 500 and regions > 500

@@ -90,6 +90,26 @@ def build_ref_columns(ref_seqs: List[str]) -> Dict[int, Counter]:
     return columns
 
 
+_GAP_TO_SPACE = bytes.maketrans(b"-", b" ")
+
+
+def residue_runs(seq):
+    """(start, end) of each stretch of residues in an aligned row, '-' being the gap."""
+    out, pos = [], 0
+    row = seq.encode("latin-1")
+    # the stretches come in order, so each is the next match past the one before
+    for run in row.translate(_GAP_TO_SPACE).split():
+        start = row.find(run, pos)
+        pos = start + len(run)
+        out.append((start, pos))
+    return out
+
+
+def ungapped(seq):
+    """seq without its '-': str.replace is slow on a row that is nearly all gaps."""
+    return seq.encode("latin-1").translate(None, b"-").decode("latin-1")
+
+
 REF_COL_THRESHOLD = 0.33
 # byte -> 1 for a residue, 0 for a gap ('-' or '.')
 _ROW_DATA = bytes(0 if c in (ord("-"), ord(".")) else 1 for c in range(256))

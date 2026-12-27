@@ -33,7 +33,7 @@ from ..utils.alt_splice_cluster import (
 from ..utils.common import log_worker_errors, run_root, to_percent
 from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.core import log_step, logerr, logv, reset_lap
-from ..utils.split_calc import build_ref_columns, calculate_split, cluster_row_metrics, conserved_ref_columns, is_module_pair
+from ..utils.split_calc import build_ref_columns, calculate_split, cluster_row_metrics, conserved_ref_columns, is_module_pair, residue_runs
 
 # ---- Debug logging for genome_resolve ----
 _log_file = None
@@ -76,14 +76,18 @@ def check_covered_bad_regions(
 ):
     """Return (start, end) of the first ambiguous region, or (None, None)."""
     x_indices = []
-    current_group = []
-
     start, stop = find_index_pair(consensus, "X")
+    i = consensus.find(ambig_char, start, stop)
+    while i >= 0:
+        x_indices.append(i)
+        i = consensus.find(ambig_char, i + 1, stop)
+    return _first_group(x_indices, min_ambiguous, max_distance)
 
-    for i, base in enumerate(consensus[start:stop], start):
-        if base == ambig_char:
-            x_indices.append(i)
 
+def _first_group(x_indices, min_ambiguous, max_distance=18):
+    """(start, end) of the first run of min_ambiguous or more columns, each within max_distance of the one before,
+    or (None, None)."""
+    current_group = []
     for num in x_indices:
         if not current_group:
             current_group.append(num)
@@ -98,6 +102,24 @@ def check_covered_bad_regions(
         return (current_group[0], current_group[-1] + 1)
 
     return None, None
+
+
+def _may_have_region(sequences, spans, threshold, min_ambiguous):
+    """False when the consensus of sequences cannot hold an ambiguous region (check_covered_bad_regions), told from the
+    columns two or more of them span (spans: first and past-last data column of each): only there can no letter pass
+    threshold. True: build the consensus and look."""
+    unsettled = []
+    edges = sorted({e for span in spans for e in span})
+    for a, b in zip(edges, edges[1:]):
+        rows = [seq[a:b] for seq, (start, end) in zip(sequences, spans) if start <= a and b <= end]
+        if len(rows) < 2 or rows.count(rows[0]) == len(rows):
+            continue
+        most = threshold * len(rows)
+        for i, chars in enumerate(zip(*rows), a):
+            n = chars.count(chars[0])
+            if n < len(chars) and max(n, *map(chars.count, chars[1:])) <= most:
+                unsettled.append(i)
+    return _first_group(unsettled, min_ambiguous)[0] is not None
 
 
 class NODE(Struct):
@@ -151,19 +173,19 @@ def del_cols(sequence, columns, nt=False):
         cols = [i for i in cols if 0 <= i < n_codons]
         if not cols:
             return sequence
-        codons = [sequence[i:i + 3] for i in range(0, len(sequence), 3)]
+        out = bytearray(sequence, "latin-1")
         for i in cols:
-            codons[i] = "---"
-        return "".join(codons)
+            out[3 * i:3 * i + 3] = b"---"
+        return out.decode("latin-1")
 
     n = len(sequence)
     cols = [i for i in cols if 0 <= i < n]
     if not cols:
         return sequence
-    seq = list(sequence)
+    out = bytearray(sequence, "latin-1")
     for i in cols:
-        seq[i] = "-"
-    return "".join(seq)
+        out[i] = 45  # "-"
+    return out.decode("latin-1")
 
 
 # byte -> 1 for data, 0 for a gap; and byte -> 1 for a gap, 0 for data
@@ -349,8 +371,9 @@ def _resolve_gene(
             name = node.header.split("|")[3]
             loc = _RESOLVE_LOCS.get(name.replace("NODE_", ""))
             if loc is not None:
-                cols = [i for i, c in enumerate(node.sequence) if c != "-"]
-                rt[name] = (cols, "".join(node.nt_sequence[3 * i:3 * i + 3] for i in cols).upper(), loc)
+                runs = residue_runs(node.sequence)
+                rt[name] = ([i for a, b in runs for i in range(a, b)],
+                            "".join(node.nt_sequence[3 * a:3 * b] for a, b in runs).upper(), loc)
         set_read_through_context(rt, _RESOLVE_GENOME)
     _t_cluster_gene = time.perf_counter()
     try:
@@ -414,7 +437,18 @@ def _resolve_gene(
     # iterative resolution: each pairwise overlap has a deterministic
     # split based on BLOSUM score against the reference consensus.
     had_region = False
-    consensus_seq = ""
+    last_sequences = []
+    nt_spans = {}  # header -> (nt sequence, its data span), good while the node keeps that sequence
+
+    def nt_span(node):
+        known = nt_spans.get(node.header)
+        if known is None or known[0] is not node.nt_sequence:
+            known = nt_spans[node.header] = node.nt_sequence, find_index_pair(node.nt_sequence, "-")
+        return known[1]
+
+    def consensus_of(sequences):
+        return convert_consensus(sequences, dumb_consensus(sequences, resolve_consensus, 0)) if sequences else ""
+
     _t_resolve_start = time.perf_counter()
 
     for cluster_set in cluster_sets:
@@ -438,8 +472,11 @@ def _resolve_gene(
         if not sequences:
             continue
 
-        consensus_seq = dumb_consensus(sequences, resolve_consensus, 0)
-        consensus_seq = convert_consensus(sequences, consensus_seq)
+        last_sequences = sequences
+        if not _may_have_region(sequences, [nt_span(node) for node in aa_subset], resolve_consensus, resolve_minimum_ambig):
+            continue
+
+        consensus_seq = consensus_of(sequences)
         region_start, region_end = check_covered_bad_regions(
             consensus_seq, resolve_minimum_ambig
         )
@@ -602,14 +639,14 @@ def _resolve_gene(
                 # from the rep -- each keeps more unique columns than they share
                 # (the _tiling_pair relation) -- versus a competing alternative
                 # whose columns mostly overlap the rep's.
-                rep_cols = {i for i, c in enumerate(rep_node.sequence) if c != "-"}
+                rep_cols = {i for a, b in residue_runs(rep_node.sequence) for i in range(a, b)}
                 rep_start, rep_end = rep_node.start, rep_node.end
                 n_tiles = 0
                 for other_name in other_nodes:
                     tile = node_lookup.get(other_name)
                     if tile is None or tile.header in kicked_headers:
                         continue
-                    oc = {i for i, c in enumerate(tile.sequence) if c != "-"}
+                    oc = {i for a, b in residue_runs(tile.sequence) for i in range(a, b)}
                     if not oc:
                         continue
                     ov = len(rep_cols & oc)
@@ -731,7 +768,7 @@ def _resolve_gene(
         )
         if gene_coverage < 0.4:
             log_output.append(
-                f">{gene}_kicked_coverage_{gene_coverage}_of_0.4\n{consensus_seq}"
+                f">{gene}_kicked_coverage_{gene_coverage}_of_0.4\n{consensus_of(last_sequences)}"
             )
             return (
                 log_output, False, False, gene, False,

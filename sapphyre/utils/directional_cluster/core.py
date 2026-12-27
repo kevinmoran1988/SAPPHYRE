@@ -23,6 +23,8 @@ from typing import Optional
 
 from sapphyre_tools import get_overlap
 
+from ..split_calc import residue_runs
+
 
 # ==========================================================================
 # Constants
@@ -214,6 +216,11 @@ class ClusterRec:
         """Largest data column index, or None if no data cols."""
         return max(self.seq_data_coords) if self.seq_data_coords else None
 
+    @cached_property
+    def sorted_cols(self):
+        """Data columns in order."""
+        return sorted(self.seq_data_coords)
+
     def get_first_id(self):
         """Return the smallest integer node ID."""
         return min(self.ids)
@@ -301,7 +308,9 @@ class ClusterResult:
 def quick_rec(header, frame, seq, start, end, genomic_start=None, parent=None):
     """Build a ClusterRec from header and sequence coordinates."""
     node = header.split("|")[3]
-    data_cols = {i for i, let in enumerate(seq[start:end], start) if let != "-"}
+    data_cols = set()
+    for a, b in residue_runs(seq):
+        data_cols.update(range(a, b))
     strand = None if frame is None else "-" if frame < 0 else "+"
     return ClusterRec(
         header, node, seq, start, end, genomic_start, parent, data_cols, strand

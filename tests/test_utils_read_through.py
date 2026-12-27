@@ -54,9 +54,10 @@ def test_kept_share_counts_without_the_read_through():
     c = rec("50", set(range(190)), 900_000)
     cand = {"source": "cluster", "cluster_idx": 5, "recs": [c], "nodes": {c.node}, "cols": set(c.seq_data_coords),
             "ids": set(c.ids), "cov": 0.5, "strand": "+", "parent": "chr"}
+    cand["span"] = min(cand["cols"]), max(cand["cols"])
 
     def judge():
-        return asc._term_eval(cand, host, 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+        return asc._term_eval(cand, asc.HostPlace(0, host, "+"), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
 
     ok, why = judge()
     assert not ok and "kept share 0.17" in why

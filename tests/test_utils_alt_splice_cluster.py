@@ -308,7 +308,8 @@ def test__term_eval_rejects_a_candidate_holding_an_inner_kept_exon():
     cand = {"source": "cluster", "cluster_idx": 5, "recs": [c1, c2], "nodes": {c1.node, c2.node},
             "cols": c1.seq_data_coords | c2.seq_data_coords, "ids": set(c1.ids) | set(c2.ids),
             "cov": 0.3, "strand": "+", "parent": "chr"}
-    ok, why = asc._term_eval(cand, host, 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+    cand["span"] = min(cand["cols"]), max(cand["cols"])
+    ok, why = asc._term_eval(cand, asc.HostPlace(0, host, "+"), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
     assert not ok and why == "candidate has its own NODE_62 (NODE_52)"
 
 

@@ -127,7 +127,8 @@ def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None)
         return False
     # the container's own exon lies where most of its private columns are (a read-through can spill past rec)
     own = container.seq_data_coords - rec.seq_data_coords
-    before = sum(c < min(shared) for c in own) > sum(c > max(shared) for c in own)
+    first, last = min(shared), max(shared)
+    before = sum(c < first for c in own) > sum(c > last for c in own)
     a, b = (container, rec) if before else (rec, container)
     if a.genomic_start is None or b.genomic_start is None:
         return False

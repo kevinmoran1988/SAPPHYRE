@@ -405,22 +405,39 @@ def _cols_past(s, cut, mode):
             return len(s.seq_data_coords)
         if s.max_data_col <= cut:
             return 0
-        return sum(1 for c in s.seq_data_coords if c > cut)
+        return len(s.sorted_cols) - bisect.bisect_right(s.sorted_cols, cut)
     if s.max_data_col < cut:
         return len(s.seq_data_coords)
     if s.min_data_col >= cut:
         return 0
-    return sum(1 for c in s.seq_data_coords if c < cut)
+    return bisect.bisect_left(s.sorted_cols, cut)
 
 
-def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
+class HostPlace:
+    """What _pass2_terminal asks of one host's records on one contig and strand, worked out once."""
+
+    def __init__(self, di, recs, strand):
+        self.di, self.recs = di, recs
+        self.ids = {i for r in recs for i in r.ids}
+        self.id_lim = (min(self.ids), max(self.ids))
+        self.gpos = [r.genomic_start for r in recs if r.genomic_start is not None]
+        self.cols = set().union(*(r.seq_data_coords for r in recs))
+        # each exon: (its records, its data columns, the seam it may share with a neighbour)
+        self.exons = []
+        for grp in _exon_groups(recs, strand):
+            n = sum(len(s.seq_data_coords) for s in grp)
+            self.exons.append((grp, n, max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * n))))
+        self.iso = None  # (records of the host's alternative rows here, their genomic positions)
+
+
+def _term_eval(cand, host, host_cov, di, mode, ref_coords, median_ref_length,
                strand_walls, gpos_idx, array_span=None, iso_recs=(), c_end=None,
                swap_keeps=None, force_swap=frozenset()):
-    """Test one host in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason).
+    """Test one host (its HostPlace) in one mode: (True, (gap, cov, kept, replaced, cut)) or (False, reason).
     iso_recs: records of the host's alternative rows. swap_keeps (a set) collects host exons kept against a
     truncated swap; force_swap: (host, mode, exon) the host's alternatives replace, so swapped here."""
     cand_cols = cand["cols"]
-    lo, hi = min(cand_cols), max(cand_cols)
+    lo, hi = cand["span"]
     cut = hi if mode == "N" else lo
     # Split whole exons, never a piece of one: a swap splices at an intron.
     replaced, kept = [], []
@@ -429,22 +446,19 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
     # own modules; one outside it is more likely a separate (pseudogenic) copy.
     cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
     inside_array = bool(array_span and cg and array_span[0] < min(cg) and max(cg) < array_span[1])
-    groups = _exon_groups(slots, cand["strand"])
-    for gi, grp in enumerate(groups):
+    for gi, (grp, cols, tol) in enumerate(host.exons):
         past = sum(_cols_past(s, cut, mode) for s in grp)
-        cols = sum(len(s.seq_data_coords) for s in grp)
-        tol = max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * cols))
         # A truncated alternative (a pseudogenic module ending mid-exon) still
         # replaces the host exon it covers at least half of.
-        covered = sum(len(s.seq_data_coords & cand_cols) for s in grp)
-        truncated_swap = past > tol and covered >= _TERM_MIN_FIT * cols and inside_array
+        truncated_swap = (past > tol and inside_array
+                          and sum(len(s.seq_data_coords & cand_cols) for s in grp) >= _TERM_MIN_FIT * cols)
         if truncated_swap and (di, mode, grp[0].node) in force_swap:
             _log("    host[%d] %s truncated swap of %s: module exon (the host's alternatives replace it)", di, mode, grp[0].node)
         elif truncated_swap:
             # Read-through is intron, not cover: an exon overlapping the host's own exon on the candidate's side
             # reads through its junction (kept); otherwise the candidate's own read-through columns don't count.
-            side = groups[:gi] if mode == "N" else groups[gi + 1:]
-            own = set().union(*(s.seq_data_coords for g in side for s in g))
+            side = host.exons[:gi] if mode == "N" else host.exons[gi + 1:]
+            own = set().union(*(s.seq_data_coords for g, _, _ in side for s in g))
             grp_cols = set().union(*(s.seq_data_coords for s in grp))
             ov_own = len(grp_cols & own)
             beyond = [c for c in cand_cols if (c < min(grp_cols) if mode == "N" else c > max(grp_cols))]
@@ -476,7 +490,7 @@ def _term_eval(cand, slots, host_cov, di, mode, ref_coords, median_ref_length,
             # Slop scales with the candidate record, not the (often much larger) kept exon.
             if ov > _seam_tol(r) and ov >= 0.5 * len(r.seq_data_coords):
                 return False, "candidate has its own %s (%s)" % (k.node, r.node)
-    host_cols = set().union(*(s.seq_data_coords for s in slots))
+    host_cols = host.cols
     if not replaced:
         # Completion: the candidate supplies a terminus the host lacks.
         new_frac = len(cand_cols - host_cols) / len(cand_cols)
@@ -794,11 +808,17 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         best = float("inf")
         for di in hosts_on.get(c["parent"], ()):
             # A cluster is never its own host; counting it would sort it first.
-            if di != c["cluster_idx"]:
-                best = min(best, _id_distance(lo, hi, c["ids"], host_bounds[di],
-                                              chains[di].ids))
+            if di == c["cluster_idx"]:
+                continue
+            # the distance is at least the gap between the two id ranges (see _id_distance)
+            h_lo, h_hi = host_bounds[di]
+            gap = h_lo - hi if hi < h_lo else lo - h_hi
+            if gap < best:
+                best = gap if gap > 0 else min(best, _id_distance(lo, hi, c["ids"], (h_lo, h_hi), chains[di].ids))
         return best
 
+    for c in cands:
+        c["span"] = min(c["cols"]), max(c["cols"])
     cands.sort(key=_nearest_host_dist)
     # Nodes of each host's existing module rows, for its module-array span.
     iso_nodes = {}
@@ -814,7 +834,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
     accepted = []  # (host, mode, kept, replaced, kept against a truncated swap)
-    # (contig, strand) -> (host, its records there) for hosts with 2+ there, in host order; chains don't change here
+    # (contig, strand) -> HostPlace of its records there, for hosts with 2+ there, in host order; chains don't change here
     host_slots = {}
     for di in hosts:
         by_place = defaultdict(list)
@@ -822,7 +842,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             by_place[(r.parent, r.strand)].append(r)
         for place, recs in by_place.items():
             if len(recs) >= 2:
-                host_slots.setdefault(place, []).append((di, recs))
+                host_slots.setdefault(place, []).append(HostPlace(di, recs, place[1]))
 
     # Rounds: a candidate with no host in reach waits until a frontier grows toward it.
     pending = cands
@@ -841,19 +861,22 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             c_lo, c_hi = min(cand["ids"]), max(cand["ids"])
             is_cluster = cand["source"] == "cluster"
             best = None
-            for di, slots in host_slots.get((parent, strand), ()):
+            cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+            for host in host_slots.get((parent, strand), ()):
+                di = host.di
                 if di == cand["cluster_idx"]:
                     continue
                 fr = frontier.get((di, strand))
                 if fr is None:
-                    fr = {i for r in slots for i in r.ids}
-                    lim = (min(fr), max(fr))
+                    fr, lim = set(host.ids), host.id_lim
                     # a host's frontier starts at the first candidate that may join it
                     if not (is_cluster and _final_host(di, merged_to_host) == cand["cluster_idx"]):
                         frontier[(di, strand)] = fr
                         frontier_lim[(di, strand)] = lim
                 else:
                     lim = frontier_lim[(di, strand)]
+                if lim[0] - c_hi > max_id_distance or c_lo - lim[1] > max_id_distance:
+                    continue
                 dist = _id_distance(c_lo, c_hi, cand["ids"], lim, fr)
                 if dist > max_id_distance:
                     continue
@@ -863,17 +886,13 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     continue
                 fp = frontier_pos.get((di, strand, parent))
                 if fp is None:
-                    fp = frontier_pos[(di, strand, parent)] = [
-                        r.genomic_start for r in slots if r.genomic_start is not None]
+                    fp = frontier_pos[(di, strand, parent)] = list(host.gpos)
                 # Within node-ID reach of a host whose array is in motion (>= _TERM_MOMENTUM_MIN
                 # alternatives attached): any distance (long introns). Otherwise the link to the
                 # host or its attached alternatives is bp-limited across another gene's exon.
-                host_ids = {i for r in slots for i in r.ids}
-                in_reach = _id_distance(c_lo, c_hi, cand["ids"], (min(host_ids), max(host_ids)),
-                                        host_ids) <= max_id_distance
                 in_motion = len(alt_pos.get((di, strand, parent), ())) >= _TERM_MOMENTUM_MIN
-                cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
-                if fp and cg and not (in_reach and in_motion):
+                in_reach = in_motion and _id_distance(c_lo, c_hi, cand["ids"], host.id_lim, host.ids) <= max_id_distance
+                if fp and cg and not in_reach:
                     link, ca, hb = min((abs(a - b), a, b) for a in cg for b in fp)
                     allowed = _TERM_MAX_LINK_BP
                     ap = sorted(alt_pos.get((di, strand, parent), ()))
@@ -882,30 +901,28 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                         allowed = max(allowed,
                                       _TERM_MOMENTUM_FACTOR * steps[len(steps) // 2])
                     if link > allowed:
-                        hp = [r.genomic_start for r in slots if r.genomic_start is not None]
-                        host_gap = min((abs(a - b) for a in cg for b in hp), default=link)
+                        host_gap = min((abs(a - b) for a in cg for b in host.gpos), default=link)
                         if not _link_allowed(link, allowed, ca, hb, host_gap, strand_walls):
                             _log_host("    host[%d] SKIP link %d bp > %d (host %d bp)", di, link, allowed, host_gap)
                             continue
                         _log_host("    host[%d] link %d bp > %d, no wall in the gap", di, link, allowed)
-                span_pos = [r.genomic_start for r in slots if r.genomic_start is not None]
-                iso_recs = []
-                for n in iso_nodes.get(di, ()):
-                    r = _resolve_node(node_to_rec, n)
-                    if r is not None and r.strand == strand and r.parent == parent and r.genomic_start is not None:
-                        span_pos.append(r.genomic_start)
-                        iso_recs.append(r)
-                span_pos += frontier_pos.get((di, strand, parent), [])
+                if host.iso is None:
+                    recs = [_resolve_node(node_to_rec, n) for n in iso_nodes.get(di, ())]
+                    recs = [r for r in recs if r is not None and r.strand == strand and r.parent == parent
+                            and r.genomic_start is not None]
+                    host.iso = recs, [r.genomic_start for r in recs]
+                iso_recs = host.iso[0]
+                span_pos = host.gpos + host.iso[1] + frontier_pos.get((di, strand, parent), [])
                 array_span = (min(span_pos), max(span_pos)) if span_pos else None
                 for mode in ("N", "C"):
                     sk = set()
-                    ok, det = _term_eval(cand, slots, chains[di].coverage, di, mode,
+                    ok, det = _term_eval(cand, host, chains[di].coverage, di, mode,
                                          ref_coords, median_ref_length,
                                          strand_walls, gpos_idx, array_span, iso_recs, c_end,
                                          sk, force_swap)
                     if ok and sk:
                         # a kept exon only completes a candidate the plain swap accepts; it never makes a join
-                        ok_swap, why = _term_eval(cand, slots, chains[di].coverage, di, mode,
+                        ok_swap, why = _term_eval(cand, host, chains[di].coverage, di, mode,
                                                   ref_coords, median_ref_length, strand_walls, gpos_idx,
                                                   array_span, iso_recs, c_end, None,
                                                   force_swap | {(di, mode, n) for n in sk})
