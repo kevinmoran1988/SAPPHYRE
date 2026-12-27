@@ -289,6 +289,8 @@ class ClusterResult:
     members: list
     coverage: float
     module_slots: list = field(default_factory=list)
+    # node -> columns that are intron, read through between two halves of one module; resolve cuts them
+    read_through: dict = field(default_factory=dict)
     isoform_rows: list = field(default_factory=list)
 
     @property

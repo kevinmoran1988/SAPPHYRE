@@ -7,7 +7,7 @@
 
 from collections import Counter, defaultdict
 
-from scipy.stats import mannwhitneyu
+from scipy.stats import mannwhitneyu, wilcoxon
 
 from ..blosum62 import ncbi_blosum62
 from ..split_calc import calculate_split
@@ -159,6 +159,7 @@ def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None)
     return True
 
 
+_READ_THROUGH_FIT = 0.50  # two halves of one module: the shared residues given up match the references less well than this
 _TILED_FRACTION = 0.50   # other members covering more than this of a partner's private columns tile it
 
 
@@ -570,7 +571,47 @@ def _tiling_pair(a, b):
     return min(len(a.seq_data_coords) - ov, len(b.seq_data_coords) - ov) > ov
 
 
-def _coalesce_split_fragments(slot):
+def _read_through_tile(a, b, ref_columns):
+    """(columns of a, columns of b) to cut when a and b, neighbours in one module slot with a first, are two halves of one
+    module that overlap only because a hit read on into the intron between them; None when they are alternatives.
+    Together they hold more columns alone than they share. No room: b lacks the beginning of a module, and the genome between a and b is shorter than what it lacks, so b
+    cannot be a module of its own. Noise: at the best hand-off column, the shared residues the halves give up match the
+    references less than _READ_THROUGH_FIT times as well as those they keep (intron against exon), significantly so;
+    two alternatives both read well there."""
+    from .. import alt_splice_cluster as asc
+    if asc._READ_THROUGH is None or not ref_columns:
+        return None
+    ctx = asc._READ_THROUGH[0]
+    if a.node not in ctx or b.node not in ctx:
+        return None
+    ac, bc = a.seq_data_coords, b.seq_data_coords
+    lacks, adds = sum(c < b.min_data_col for c in ac), sum(c > a.max_data_col for c in bc)
+    if lacks < _MIN_TRIMMED_DATA_COLS or adds <= _CONTAINMENT_EDGE_TOL or lacks + adds <= len(ac & bc):
+        return None
+    (_, a_lo, a_hi, strand), (_, b_lo, b_hi, _) = ctx[a.node][2], ctx[b.node][2]
+    between = (b_lo - a_hi if strand == "+" else a_lo - b_hi) - 1
+    if not 0 <= between < 3 * lacks:
+        return None
+    shared = [(c, x[0], y[0]) for c in sorted(ac & bc)
+              if (x := _ref_scores(a.seq, (c,), ref_columns)) and (y := _ref_scores(b.seq, (c,), ref_columns))]
+    if len(shared) < 5:
+        return None
+    # a keeps the shared columns before the k-th, b the others
+    k = max(range(len(shared) + 1), key=lambda k: sum(x for _, x, _ in shared[:k]) + sum(y for _, _, y in shared[k:]))
+    kept = [x for _, x, _ in shared[:k]] + [y for _, _, y in shared[k:]]
+    given = [y for _, _, y in shared[:k]] + [x for _, x, _ in shared[k:]]
+    noise = (sum(given) < _READ_THROUGH_FIT * sum(kept)
+             and wilcoxon(kept, given, alternative="greater").pvalue < _RETAINED_P)
+    _dbg("  READ-THROUGH TILE %s: %s + %s, %d nt between, %d nt missing, %d shared, kept %.2f given up %.2f",
+         "joined" if noise else "refused", _bare(a.node), _bare(b.node), between, 3 * lacks, len(shared),
+         sum(kept) / len(shared), sum(given) / len(shared))
+    if not noise:
+        return None
+    seam = shared[k][0] if k < len(shared) else b.max_data_col + 1
+    return {c for c in ac if c >= seam}, {c for c in bc if c < seam}
+
+
+def _coalesce_split_fragments(slot, ref_columns=None, trims=None):
     """Coalesce intron-split fragments within a module slot.
 
     Returns a list of variant-units, where each unit is a list of recs
@@ -589,6 +630,10 @@ def _coalesce_split_fragments(slot):
     fragment only joins a unit when it tiles every member already in it,
     so a competing alternative (which overlaps a non-adjacent unit member
     beyond the tile bound) is not chained in.
+
+    A pair that fails the tile bound only because a hit read on into the
+    intron between them (``_read_through_tile``) still joins; the columns
+    read through go to ``trims`` (node -> columns) for resolve to cut.
     """
     n = len(slot)
     if n < 2:
@@ -596,6 +641,14 @@ def _coalesce_split_fragments(slot):
 
     parent = list(range(n))
     comp = {i: [i] for i in range(n)}  # root -> member indices
+    cut = {}  # member index -> columns that are read-through
+
+    def tiles(i, j, cut):
+        if i not in cut and j not in cut:
+            return _tiling_pair(slot[i], slot[j])
+        x, y = slot[i].seq_data_coords - cut.get(i, set()), slot[j].seq_data_coords - cut.get(j, set())
+        ov = len(x & y)
+        return min(len(x) - ov, len(y) - ov) > ov
 
     def find(x):
         while parent[x] != x:
@@ -616,17 +669,31 @@ def _coalesce_split_fragments(slot):
             continue
         if a.parent != b.parent or a.strand != b.strand:
             continue
-        if not _tiling_pair(a, b):
-            continue
+        now = cut
+        if not tiles(i, i + 1, cut):
+            rt = _read_through_tile(a, b, ref_columns)
+            if rt is None:
+                continue
+            now = {**cut, i: cut.get(i, set()) | rt[0], i + 1: set(rt[1])}
+            if not tiles(i, i + 1, now):
+                continue
         # tiles read 5'->3': reading-later piece must be strictly downstream
         # in MSA (both ends advance), else gpos-forward/MSA-backward, not a tile.
         if not (a.min_data_col < b.min_data_col
                 and a.max_data_col < b.max_data_col):
             continue
         # b must tile (not compete with) every member already chained with a.
-        if any(not _tiling_pair(slot[k], b) for k in comp[find(i)]):
+        if any(not tiles(k, i + 1, now) for k in comp[find(i)]):
             continue
+        if now is not cut:
+            cut = now
+            _dbg("  READ-THROUGH TILE cut: %s %d cols, %s %d cols", _bare(a.node), len(rt[0]), _bare(b.node), len(rt[1]))
         union(i, i + 1)
+
+    if trims is not None:
+        for i, cols in cut.items():
+            if cols:
+                trims.setdefault(slot[i].node, set()).update(cols)
 
     units_by_root = defaultdict(list)
     for i in range(n):
@@ -831,7 +898,7 @@ def _detect_paralog_lanes(expand_slots, _legacy=False):
     return [lanes[base_i]] + [lanes[i] for i in gpos_order if i != base_i]
 
 
-def _flag_module_pseudogenes(module_slots):
+def _flag_module_pseudogenes(module_slots, ref_columns=None):
     """Bare names of module members < ratio * slot max seq_data_coords.
 
     Intron-split fragments of one variant (detected by
@@ -850,7 +917,7 @@ def _flag_module_pseudogenes(module_slots):
     for slot in module_slots:
         if len(slot) < 2:
             continue
-        units = _coalesce_split_fragments(slot)
+        units = _coalesce_split_fragments(slot, ref_columns)
         unit_sizes = [
             sum(len(r.seq_data_coords) for r in u) for u in units
         ]

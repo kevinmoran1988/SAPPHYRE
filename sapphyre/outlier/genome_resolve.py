@@ -371,6 +371,17 @@ def _resolve_gene(
         node_names = sorted(n for n in cs)
         _dbg("  cluster %d: %d nodes: %s", ci, len(cs), "; ".join(node_names))
 
+    # Two halves of one module that were found reading through the intron between them: cut the intron columns, so the
+    # halves meet at the splice sites instead of overlapping
+    read_through = {n: cols for cr in cluster_results for n, cols in cr.read_through.items()}
+    for node in aa_nodes:
+        cols = read_through.get(node.header.split("|")[3])
+        if cols:
+            _dbg("[%s] read_through_trim %s: %d cols", gene, node.header.split("|")[3], len(cols))
+            node.sequence = del_cols(node.sequence, cols)
+            node.nt_sequence = del_cols(node.nt_sequence, cols, True)
+            x_positions[node.header].update(cols)
+
     for node in aa_nodes:
         node.start, node.end = find_index_pair(node.sequence, "-")
 

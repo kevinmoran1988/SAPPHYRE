@@ -212,7 +212,8 @@ def _filter_monotonic_shared(focal_recs, shared_recs, strand):
 
 def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
                          cluster_coverage, ambiguous_positions,
-                         ambiguous_fraction, module_pseudogenes=None):
+                         ambiguous_fraction, module_pseudogenes=None,
+                         ref_columns=None, trims=None):
     """Build (IsoformRow list, rep-node set) for one cluster.
 
     No module slots: emit one base row with every member.  Otherwise
@@ -303,9 +304,9 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
     # treated as one variant for placeholder/row purposes.
     expand_slots = []
     for slot, label in terminal_slots:
-        expand_slots.append((_coalesce_split_fragments(slot), label))
+        expand_slots.append((_coalesce_split_fragments(slot, ref_columns, trims), label))
     for slot in internal_slots:
-        expand_slots.append((_coalesce_split_fragments(slot), "IMX"))
+        expand_slots.append((_coalesce_split_fragments(slot, ref_columns, trims), "IMX"))
 
     if debug_enabled():
         for slot_units, _label in expand_slots:
@@ -756,7 +757,7 @@ def finalize_cluster(
 
         module_slots = _build_module_slots(members_meta)
 
-        module_pseudogenes = _flag_module_pseudogenes(module_slots)
+        module_pseudogenes = _flag_module_pseudogenes(module_slots, ref_columns)
         if module_pseudogenes:
             _dbg("  module pseudogenes (< %.2f * slot max): %s",
                  _MODULE_PSEUDOGENE_RATIO,
@@ -768,10 +769,11 @@ def finalize_cluster(
                 _dbg("    slot %d: %s", gi,
                      "; ".join(_bare(r.node) for r in slot))
 
+        trims = {}
         isoform_rows, slot_reps = _build_isoform_rows(
             gene, cluster_index, members_meta, module_slots,
             cluster_coverage, ambiguous_positions, ambiguous_fraction,
-            module_pseudogenes=module_pseudogenes,
+            module_pseudogenes=module_pseudogenes, ref_columns=ref_columns, trims=trims,
         )
         # Module slots carry full ``NODE_...`` names so consumers can
         # match against ``ClusterResult.node_set`` directly.  Bare names
@@ -790,6 +792,7 @@ def finalize_cluster(
             members=members_meta,
             coverage=cluster_coverage,
             module_slots=module_slot_names,
+            read_through=trims,
             isoform_rows=isoform_rows,
         ))
         return cluster_index + 1
