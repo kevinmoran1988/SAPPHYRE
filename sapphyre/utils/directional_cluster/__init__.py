@@ -1,21 +1,9 @@
-"""REWIND VARIANT of directional clustering for split-alignment hits.
+"""Directional clustering for split-alignment hits.
 
-Experimental variant for testing.  Snapshot the cluster state at each
-accept.  Before committing a PATH D break, tentatively un-accept the
-most recent record and re-classify the break-trigger against the
-prior frontier.  If the break-trigger now fits cleanly, commit the
-un-accept (drop the rewound record) and continue with the new
-classification.  If it still breaks, redo the original accept and
-proceed with the break normally.
-
-Single-step only -- try undoing the most recent accept and see if
-the break-trigger now fits.  No iterative backtracking; if a single
-step doesn't rescue the break, the break commits as normal.
-
-Rewound records are dropped, not stashed.  They were already shown
-to be the wrong accept (they caused the next record to break), so
-they don't get re-considered for the current cluster or any later
-cluster.
+The cluster state is snapshotted at each accept. Before a PATH D break, the most recent record is
+tentatively un-accepted and the break-trigger classified against the prior frontier. If it then fits
+cleanly, the dropped record is discarded (it caused the break); otherwise it is put back and the break
+goes ahead. One step only.
 
 Pass 1 of the alt-splice pipeline. Each candidate is classified along
 two axes against the cluster being built:
@@ -40,13 +28,14 @@ the role they entered with ("extending" / "module") and a
 ----------------------------------------------------------------------
 
 This package's ``__init__`` is the public facade for the clustering
-logic. The implementation lives in four submodules:
+logic. The implementation lives in five submodules:
 
   core       - constants, debug logging, helpers, data types, and the
                geometric predicates (containment, frontier, pseudogene, walls)
   detection  - module-pair detection, two-axis classification, slot bookkeeping
   emit       - subset-fragment eviction, isoform-row emission, finalize
-  loop       - the main per-strand pass (``cluster_ids``)
+  walk_state - the open cluster of a strand walk: accept, undo, break, finalize
+  loop       - the main per-strand pass (``cluster_ids``): the placement rules
 
 Only the names other modules consume are re-exported below (see
 ``__all__``); import anything else straight from its submodule, e.g.
