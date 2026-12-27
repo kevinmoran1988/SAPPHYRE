@@ -15,6 +15,7 @@ stays; the other piece is a recovered exon in the record's columns.
 
 import bisect
 import os
+import re
 import shutil
 from collections import Counter, defaultdict
 from multiprocessing import get_context
@@ -145,6 +146,30 @@ def _best_in_columns(res, refs, lo, hi):
     return best
 
 
+_RESIDUES = re.compile("[^-]+")
+
+
+def _runs(sq):
+    """(start, end) of each stretch of residues in an aligned row."""
+    return [m.span() for m in _RESIDUES.finditer(sq)]
+
+
+def _columns(sq):
+    """Columns of an aligned row that hold a residue, in order."""
+    out = []
+    for a, b in _runs(sq):
+        out.extend(range(a, b))
+    return out
+
+
+def _by_column(sq):
+    """{column: residue} of an aligned row."""
+    out = {}
+    for a, b in _runs(sq):
+        out.update(zip(range(a, b), sq[a:b]))
+    return out
+
+
 def _body(cols):
     """(10th percentile, median, 90th percentile) of an exon's columns: where its residues mostly sit, so a few leading or
     trailing residues parked in the alignment's shared end blocks do not count as its position."""
@@ -186,7 +211,7 @@ def _gene_metrics_ctx(records):
             continue
         parts = header.split("|")
         node_data[parts[3] if len(parts) > 3 else header] = (
-            {i for i, ch in enumerate(seq) if ch not in "-."}, seq)
+            set(_columns(seq.replace(".", "-") if "." in seq else seq)), seq)
     ref_coords = conserved_ref_columns(build_ref_columns(ref_seqs))
     ref_lens.sort()
     n = len(ref_lens)
@@ -566,6 +591,15 @@ def _place_gene(fn):
     mset = set(mcols)
     ntd = dict(nt)
     by_tok = {h.split("|")[3]: (h, s) for h, s in natives}
+    nt_of = {h: ntd.get(h, "").replace("-", "") for h, _ in natives}
+    ins_cols = [c for c in range(width) if c not in mset]  # insert columns
+    # the gene's rows with the exons added to them, and the rows each token is in
+    row_sets, rows_of = [], defaultdict(list)
+    for ck, toks in row_toks[gene]:
+        ts = set(toks) | add.get((gene, ck), set())
+        for t in ts:
+            rows_of[t].append(len(row_sets))
+        row_sets.append((ck, ts))
     gene_toks += [h.split("|")[3] for h, _ in natives]
     # rows as {column: residue}; a column is an int or ("new", after, k), a
     # column added after an existing one
@@ -573,9 +607,8 @@ def _place_gene(fn):
 
     def mates(tok):
         out = set()
-        for ck, toks in row_toks[gene]:
-            if tok in toks or tok in add.get((gene, ck), ()):
-                out |= set(toks) | add.get((gene, ck), set())
+        for i in rows_of.get(tok, ()):
+            out |= row_sets[i][1]
         out.discard(tok)
         return out
 
@@ -623,7 +656,7 @@ def _place_gene(fn):
                     break
                 for j in at[:cut]:
                     col[j] = None
-        out, j = {}, 0
+        out, j, taken = {}, 0, None
         while j < n:
             if col[j] is not None:
                 out[col[j]] = res[j]
@@ -634,8 +667,13 @@ def _place_gene(fn):
                 j += 1
             lo = col[i - 1] if i > 0 else -1
             hi = col[j] if j < n else width
-            free = [c for c in range(lo + 1, hi) if c not in mset and all(c not in o for o in others)]
             m = j - i
+            if taken is None:
+                taken = set().union(*others)
+            # an unplaced end only looks at the insert columns near it
+            a = max(lo + 1, hi - 3 * m - END_REACH) if i == 0 and j < n else lo + 1
+            b = min(hi, lo + 3 * m + END_REACH + 1) if j == n and i > 0 else hi
+            free = [c for c in ins_cols[bisect.bisect_left(ins_cols, a):bisect.bisect_left(ins_cols, b)] if c not in taken]
             extra = max(0, m - len(free))
             if i == 0 and j < n:
                 # residues before the first placed one: the free insert columns nearest
@@ -678,29 +716,40 @@ def _place_gene(fn):
         """genomic first base (coding orientation) of the codon at offset off"""
         return e - off if st == "-" else s + off
 
-    def anchors(t, into):
-        """adds {genomic first base of each codon record t holds: its column} to into"""
+    codon_cols = {}
+
+    def anchors(t):
+        """{genomic first base of each codon record t holds: its column}"""
+        if t in codon_cols:
+            return codon_cols[t]
+        into = codon_cols[t] = {}
         th, ts = by_tok[t]
         sc, os_, oe, st = loc0[t]
         span = seqs.get(sc, "")[os_ - 1:oe].upper()
         if st == "-":
             span = span.translate(_COMP)[::-1]
-        q = span.find(ntd.get(th, "").replace("-", "").upper())
+        q = span.find(nt_of[th].upper())
         if q >= 0:
-            cols = [i for i, x in enumerate(ts) if x != "-"]
+            cols = _columns(ts)
             if st == "-":
-                for n_, c in enumerate(cols):
-                    into.setdefault(oe - q - 3 * n_, c)
+                into.update(zip(range(oe - q, oe - q - 3 * len(cols), -3), cols))
             else:
-                for n_, c in enumerate(cols):
-                    into.setdefault(os_ + q + 3 * n_, c)
+                into.update(zip(range(os_ + q, os_ + q + 3 * len(cols), 3), cols))
         return into
+
+    joined = defaultdict(list)  # token: records joined into it
+    for x in sorted(absorbed):
+        joined[joined_into.get(x)].append(x)
 
     def record_codons(tok):
         """anchors of record tok and of the records joined into it"""
-        into = {}
-        for t in [tok] + sorted(x for x in absorbed if joined_into.get(x) == tok):
-            anchors(t, into)
+        more = [x for x in joined.get(tok, ()) if x in absorbed]
+        if not more:
+            return anchors(tok)
+        into = dict(anchors(tok))
+        for t in more:
+            for k, c in anchors(t).items():
+                into.setdefault(k, c)
         return into
 
     # a grown span that holds none of its records' codons was read in another
@@ -715,10 +764,19 @@ def _place_gene(fn):
     if off_frame:
         logv(f"exonfill: {gene}: {len(off_frame)} grown exons off their record's frame; records kept")
     # residues each row holds, by column, for the disagreement check
-    held = {h.split("|")[3]: {i: c for i, c in enumerate(sq) if c != "-"}
+    held = {h.split("|")[3]: _by_column(sq)
             for h, sq in natives if h.split("|")[3] not in absorbed}
 
     ref_rows = [sq for _, sq in refs]
+
+    bodies = {}
+
+    def body_of(t):
+        """_body of the columns t holds, kept until t is placed again"""
+        cur = bodies.get(t)
+        if cur is None or cur[0] is not held[t]:
+            cur = bodies[t] = (held[t], _body(held[t]))
+        return cur[1]
 
     def gap_fixed(tok, res, cur_lo, cur_hi):
         """Positions are each exon's median column and body (_body), not its first column.
@@ -728,16 +786,14 @@ def _place_gene(fn):
         another exon, or it does not fit there (GAP_SCORE_RATIO, GAP_MIN_FILL)."""
         if len(res) < MIN_AA or tok not in loc0:
             return None
-        for ck, toks in row_toks[gene]:
-            toks = set(toks) | add.get((gene, ck), set())
-            if tok not in toks:
-                continue
+        for i in rows_of.get(tok, ()):
+            ck, toks = row_sets[i]
             ex = sorted([t for t in toks if held.get(t) and t in loc0 and t not in absorbed],
                         key=lambda t: loc0[t][1], reverse=loc0[tok][3] == "-")
             k = ex.index(tok) if tok in ex else -1
             if k < 0 or locus_cov.get((gene, ck.split("_")[0]), 1.0) < floor:
                 continue
-            body = {t: _body(held[t]) for t in ex}
+            body = {t: body_of(t) for t in ex}
             bb = _backbone([body[t][1] for t in ex])
             if k in bb:
                 continue
@@ -806,9 +862,9 @@ def _place_gene(fn):
                 trim[tok] = (0, 0, g[0], g[1])  # mark: GFF takes the new span
                 continue
         a = s
-        ntu = ntd.get(h, "").replace("-", "")
+        ntu = nt_of[h]
         t = trim.get(tok)
-        rs = [i for i, c in enumerate(a) if c != "-"]
+        rs = _columns(a)
         if t and len(ntu) == 3 * len(rs):
             # keep the residues whose codon lies inside the trimmed span
             sc, os_, oe, st = loc0[tok]
@@ -835,7 +891,7 @@ def _place_gene(fn):
         elif t:
             loc[tok] = loc0[tok]
             trim.pop(tok, None)
-        rc = [i for i, x in enumerate(a) if x != "-"]
+        rc = _columns(a)
         gf = None if tok in off_frame or not rc else gap_fixed(tok, [a[i] for i in rc], rc[0], rc[-1])
         if gf:
             plan[h] = lay(tok, [a[i] for i in rc], [0] * len(rc), gf)
@@ -843,7 +899,7 @@ def _place_gene(fn):
             row_nt[h] = ntu
             moved_toks.append(tok)
             continue
-        plan[h] = {i: c for i, c in enumerate(a) if c != "-"}
+        plan[h] = _by_column(a)
         held[tok] = plan[h]
         row_nt[h] = ntu
 
@@ -866,7 +922,7 @@ def _place_gene(fn):
             if rec is not None:
                 if loc[rec][1] <= key[3] and key[2] <= loc[rec][2]:
                     continue  # the record was left whole
-                anchor, last = anchors(rec, {}), -1
+                anchor, last = anchors(rec), -1
                 for j in range(len(res)):
                     c = anchor.get(key_of(key[1], key[2], key[3], fr + 3 * j))
                     if c is not None and c > last:
@@ -1714,9 +1770,9 @@ def _write_gene_rows(fn):
             anchor[t] = {}
             h, s = recs[t]
             sc, a, b, st = loc[t]
-            cols = [i for i, c in enumerate(s) if c != "-"]
-            nts = nt.get(h, "")
-            cod = "".join(nts[3 * c:3 * c + 3] for c in cols).upper()
+            runs, nts = _runs(s), nt.get(h, "")
+            cols = [c for a_, b_ in runs for c in range(a_, b_)]
+            cod = "".join(nts[3 * a_:3 * b_] for a_, b_ in runs).upper()
             gs = seqs[sc][a - 1:b].upper() if sc in seqs else ""
             if st == "-":
                 gs = gs.translate(_COMP)[::-1]
@@ -1812,7 +1868,8 @@ def _write_gene_rows(fn):
     for ck, keys, res, codons, _ in made:
         a, n_ = ["-"] * nwidth, ["---"] * nwidth
         for k, x, cod in zip(keys, res, codons):
-            a[at(k)], n_[at(k)] = x, cod
+            p = at(k)
+            a[p], n_[p] = x, cod
         lines.append(f"R\t{gene}\t{ck}\t{''.join(a)}\t{''.join(n_)}\t{''.join(res)}\t{''.join(codons)}\n")
     ex_lines = ["\t".join(map(str, (gene, ck) + x)) + "\n" for ck, _, _, _, ex_rows in made for x in ex_rows]
     return got, ("".join(lines), "".join(ex_lines))
