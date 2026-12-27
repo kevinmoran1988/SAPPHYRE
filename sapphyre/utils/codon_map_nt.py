@@ -255,7 +255,24 @@ def align_nt_from_records(
     if not gene:
         gene = path.basename(out_file).split(".")[0]
     logv(f"Doing: {gene}", level=2)
+    records = aligned_nt_records(aa_records, nt_records, specified_dna_table, verbose, gene)
+    if records is None:
+        return False
+    write_fasta(str(out_file), records, compress)
+    return True
 
+
+def aligned_nt_records(
+    aa_records: list[AARecord],
+    nt_records: list[NTRecord],
+    specified_dna_table: int,
+    verbose: int,
+    gene: str,
+) -> list[tuple[str, str]] | None:
+    """The aligned NT records of :func:`align_nt_from_records`, in the order of
+    ``aa_records``, or None on an error. Each record depends on its own AA and
+    NT only, so a gene's records can be aligned in parts.
+    """
     nt_map: dict[str, NTRecord] = {h: (h, s) for h, s in nt_records}
 
     aa_cands: list[AARecord] = []
@@ -277,7 +294,7 @@ def align_nt_from_records(
                 f"({len(nt_map)}) file than in PEP sequence FASTA file "
                 f"({len(aa_cands)})"
             ), level=0)
-        return False
+        return None
 
     seqs: Pn2CodonInput = {}
     for header, aa_seq in aa_cands:
@@ -287,14 +304,14 @@ def align_nt_from_records(
                     f"FASTA file that does not exist in NUC sequence FASTA file"
                 ), level=0)
             logv(f"SEQUENCE MISSING: {header!r}", level=0)
-            return False
+            return None
         nt_header, nt_seq = nt_map[header]
         aa_seq, nt_seq = _reconcile_pair_lengths(gene, header, aa_seq, nt_seq, verbose)
         seqs[header] = ((header, aa_seq), (len(seqs), nt_header, nt_seq))
 
     logv(f"{gene}: AA/NT pairs={len(seqs)} order={len(aa_order)}", level=3)
 
-    outfile_stem = path.basename(out_file).split(".")[0]
+    outfile_stem = gene
     try:
         # The aa_file / nt_file args are only used by pn2codon for error
         # context; pass the gene name as a stand-in.
@@ -303,9 +320,7 @@ def align_nt_from_records(
         )
     except ValueError:
         logerr(f"ERROR in {gene}")
-        return False
+        return None
 
     records = _parse_aligned_result(aligned_result)
-    records = _sort_records_by_original_order(aa_order, records)
-    write_fasta(str(out_file), records, compress)
-    return True
+    return _sort_records_by_original_order(aa_order, records)

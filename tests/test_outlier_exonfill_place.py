@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from sapphyre.outlier.exonfill_place import (SPLIT_ROWS, _by_gene, _cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends, _runs,
+from sapphyre.outlier.exonfill_place import (SPLIT_ROWS, _by_gene, _cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
                                              _shed_tokens, _split_genes, _split_terminal, _two_steps, _widening, _widening_join, _widening_need,
                                              _widening_sides, write_layout, write_rows)
+from sapphyre.utils.split_calc import residue_runs, ungapped
 from sapphyre.outlier import exonfill_stage
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
@@ -562,7 +563,7 @@ def _ba_chains():
 def test_own_exon_index_takes_the_exon_at_the_record_s_own_coordinates():
     from sapphyre.outlier.exonfill_place import _own_exon_index
     chains, span, frame, loc = _ba_chains()
-    own = _own_exon_index("G", [("0", ["A", "B", "E"])], chains, span, frame, loc)
+    own = _own_exon_index([("0", ["A", "B", "E"])], chains, span, frame, loc)
     assert own["A"] == ("G#1", 0)
     assert own["B"] == ("G#2", 1)       # not G#1's shorter 100-130
     assert "E" not in own                # no chain exon at E's own coordinates
@@ -572,7 +573,7 @@ def test_own_exons_in_coding_order_and_refused_across_scaffolds_strands_or_overl
     from sapphyre.outlier.exonfill_place import _own_exon_index, _own_exons
     chains, span, frame, loc = _ba_chains()
     rows = [("0", ["A", "B", "C", "D"])]
-    own = _own_exon_index("G", rows, chains, span, frame, loc)
+    own = _own_exon_index(rows, chains, span, frame, loc)
     exons, toks, srcs = _own_exons(["B", "A"], own, chains, span, frame)
     assert toks == ["A", "B"] and [e[2:4] for e in exons] == [(10, 40), (100, 160)] and srcs == [("G#1", 0), ("G#2", 1)]
     assert _own_exons(["A", "C"], own, chains, span, frame) is None     # two scaffolds: never one row
@@ -609,7 +610,8 @@ def test_chain_exons_none_when_an_exon_reads_no_record():
 def test_a_wide_rows_runs_are_found_past_its_gaps():
     for sq in ("", "----", "AC", "--AC-G--", "A----", "---T"):
         want = [(m.start(), m.end()) for m in re.finditer("[^-]+", sq)]
-        assert _runs(sq) == want
+        assert residue_runs(sq) == want
+        assert ungapped(sq) == sq.replace("-", "")
 
 
 def test_widening_joined_from_parts_is_that_of_all_plans():
