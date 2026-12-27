@@ -3,10 +3,14 @@ into its internal and terminal swaps (P_sulf 5A cluster 11 shape), the rows
 exonfill rebased onto a recovered tail (with exonfill_stage's renumbering), and
 which exons start or end every row they are in, and the kept piece of an exon exonfill cut."""
 
+import re
 from types import SimpleNamespace
 
-from sapphyre.outlier.exonfill_place import (_cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends,
-                                             _shed_tokens, _split_terminal, _widening, write_layout, write_rows)
+import pytest
+
+from sapphyre.outlier.exonfill_place import (SPLIT_ROWS, _by_gene, _cut_pieces, _least_trims, _recovered, _is_recovered_token, _lay_row, _move_rows, _row_cds, _row_ends, _runs,
+                                             _shed_tokens, _split_genes, _split_terminal, _two_steps, _widening, _widening_join, _widening_need,
+                                             _widening_sides, write_layout, write_rows)
 from sapphyre.outlier import exonfill_stage
 from sapphyre.outlier.exonfill_stage import _moved_rows
 
@@ -601,3 +605,36 @@ def test_chain_exons_none_when_an_exon_reads_no_record():
     exons, toks, srcs = _chain_exons("G#2", ["A", "B"], chains, span, frame, loc)
     assert toks == ["A", "B"] and srcs == [("G#2", 0), ("G#2", 1)]
     assert _chain_exons("G#2", ["A"], chains, span, frame, loc) is None
+
+def test_a_wide_rows_runs_are_found_past_its_gaps():
+    for sq in ("", "----", "AC", "--AC-G--", "A----", "---T"):
+        want = [(m.start(), m.end()) for m in re.finditer("[^-]+", sq)]
+        assert _runs(sq) == want
+
+
+def test_widening_joined_from_parts_is_that_of_all_plans():
+    plans = [{0: "A", ("new", 0, 1): "C"}, {("newr", 0, 0): "D", ("new", 3, 0): "E"}, {("new", 0, 0): "F", ("newr", 0, 2): "G"}]
+    assert _widening_join([_widening_sides(plans[:1]), _widening_sides(plans[1:])]) == _widening_need(plans) == {0: 5, 3: 1}
+
+
+def test_two_steps_keeps_each_parts_own_state_and_passes_errors_on():
+    seen = []
+
+    def first(part):
+        seen.append(part)
+        return sum(part)
+    assert _two_steps([[1, 2], [3], [4, 5]], first, sum, lambda total: (seen, total)) == [([[1, 2]], 15), ([[3]], 15), ([[4, 5]], 15)]
+    assert seen == []
+    with pytest.raises(RuntimeError, match="ZeroDivisionError"):
+        _two_steps([[1], [0]], lambda p: 1 // p[0], sum, lambda x: x)
+
+
+def test_genes_come_back_in_order_whether_shared_out_or_not():
+    rows = {"a": [0] * 5, "b": [0] * (3 * SPLIT_ROWS), "c": [0] * 5}
+    fns = ["a.aa.fa", "b.aa.fa", "c.aa.fa"]
+    assert _split_genes(fns, rows, 2) == {"b.aa.fa": 2} and _split_genes(fns, rows, 1) == {}
+    assert list(_by_gene(_named, fns, {"b.aa.fa": 2}, 2)) == [("a.aa.fa", 1), ("b.aa.fa", 2), ("c.aa.fa", 1)]
+
+
+def _named(fn, parts=1):
+    return fn, parts

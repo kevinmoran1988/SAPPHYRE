@@ -14,9 +14,11 @@ stays; the other piece is a recovered exon in the record's columns.
 """
 
 import bisect
+import heapq
 import os
 import re
 import shutil
+import traceback
 from collections import Counter, defaultdict
 from multiprocessing import get_context
 
@@ -56,6 +58,8 @@ GAP_MIN_FILL = 0.6
 BACKBONE_MIN = 0.7
 GAP_MAX_REFS = 40
 GAP_OPEN, GAP_EXTEND = 11, 1
+# a gene is laid out and written in one process per SPLIT_ROWS of its rows (at most --processes)
+SPLIT_ROWS = 200
 _CTX = {}  # write_layout's state, read by _place_gene in forked workers
 _ROWS_CTX = {}  # write_rows' state, read by _write_gene_rows in forked workers
 # write_rows' two per-taxon tables (format 2, 2026-11-05 trial); merge also reads the per-gene files of earlier runs
@@ -151,7 +155,8 @@ _RESIDUES = re.compile("[^-]+")
 
 def _runs(sq):
     """(start, end) of each stretch of residues in an aligned row."""
-    return [m.span() for m in _RESIDUES.finditer(sq)]
+    # the gaps either side of the row are stepped over first: most of a row is gaps
+    return [m.span() for m in _RESIDUES.finditer(sq, len(sq) - len(sq.lstrip("-")), len(sq.rstrip("-")))]
 
 
 def _columns(sq):
@@ -196,13 +201,79 @@ def _backbone(firsts):
     return out
 
 
+def _split_genes(fns, row_toks, procs):
+    """{gene file: processes} of the genes with rows enough for two or more."""
+    n = {fn: min(procs, len(row_toks.get(fn.split(".aa.fa")[0], ())) // SPLIT_ROWS) for fn in fns}
+    return {fn: k for fn, k in n.items() if k > 1}
+
+
+def _by_gene(work, fns, split, procs):
+    """work(fn) of each gene in order: genes in split (_split_genes) in this process, which shares them out, the rest in a pool.
+    The shared-out genes go first: no process is forked while a pool's threads run."""
+    if procs <= 1:
+        yield from map(work, fns)
+        return
+    big = {fn: work(fn, split[fn]) for fn in fns if fn in split}
+    small = [fn for fn in fns if fn not in split]
+    procs = max(1, min(procs, len(small)))
+    pool = get_context("fork").Pool(procs)
+    try:
+        rest = pool.imap(work, small, chunksize=max(1, min(8, len(small) // (4 * procs))))
+        for fn in fns:
+            yield big.pop(fn) if fn in big else next(rest)
+    finally:
+        pool.close()
+        pool.join()
+
+
+def _two_steps(parts, first, join, second):
+    """[second(j) of each part], j = join([first(part) of each part]). A part has a forked process of its own, which keeps
+    what first leaves behind for second; join is called here."""
+    def run(conn, part):
+        try:
+            conn.send((None, first(part)))
+            conn.send((None, second(conn.recv())))
+        except BaseException:
+            conn.send((traceback.format_exc(), None))
+
+    def take(conn):
+        err, got = conn.recv()
+        if err:
+            raise RuntimeError(err)
+        return got
+
+    ctx = get_context("fork")
+    procs, conns = [], []
+    try:
+        for part in parts:
+            here, there = ctx.Pipe()
+            conns.append(here)
+            procs.append(ctx.Process(target=run, args=(there, part), daemon=True))
+            procs[-1].start()
+            there.close()
+        joined = join([take(c) for c in conns])
+        for c in conns:
+            c.send(joined)
+        return [take(c) for c in conns]
+    except BaseException:
+        # the others would wait for join's result
+        for p in procs:
+            p.terminate()
+        raise
+    finally:
+        for c in conns:
+            c.close()
+        for p in procs:
+            p.join()
+
+
 def _build_gene_metrics_ctx(aa_path):
     return _gene_metrics_ctx(parse_fasta(aa_path))
 
 
 def _gene_metrics_ctx(records):
-    """({tag: (residue columns, seq)}, conserved reference columns, median reference
-    length) of a gene's (header, seq) records."""
+    """({tag: seq}, conserved reference columns, median reference length) of a gene's
+    (header, seq) records."""
     node_data, ref_seqs, ref_lens = {}, [], []
     for header, seq in records:
         if header.endswith("."):
@@ -210,8 +281,7 @@ def _gene_metrics_ctx(records):
             ref_seqs.append(seq)
             continue
         parts = header.split("|")
-        node_data[parts[3] if len(parts) > 3 else header] = (
-            set(_columns(seq.replace(".", "-") if "." in seq else seq)), seq)
+        node_data[parts[3] if len(parts) > 3 else header] = seq
     ref_coords = conserved_ref_columns(build_ref_columns(ref_seqs))
     ref_lens.sort()
     n = len(ref_lens)
@@ -227,7 +297,7 @@ def _gene_metrics_ctx(records):
 def _recompute_cluster_metrics(tokens, node_data, ref_coords, median_ref_len):
     """(coverage, ambiguous positions, ambiguous fraction) of a cluster row; zeros when empty."""
     return cluster_row_metrics(
-        [node_data[tok][1] for tok in tokens], ref_coords, median_ref_len
+        [node_data[tok] for tok in tokens], ref_coords, median_ref_len
     ) or (0.0, 0, 0.0)
 
 
@@ -515,12 +585,27 @@ def _widening(plans, width):
 
 def _widening_need(plans):
     """{existing column (-1: before the first): new columns after it} of the plans."""
+    return _widening_join([_widening_sides(plans)])
+
+
+def _widening_sides(plans):
+    """New columns after each existing one, those filled from the left and those filled from the right apart."""
     need_l, need_r = defaultdict(int), defaultdict(int)
     for pl in plans:
         for c in pl:
             if not isinstance(c, int):
                 d = need_l if c[0] == "new" else need_r
                 d[c[1]] = max(d[c[1]], c[2] + 1)
+    return need_l, need_r
+
+
+def _widening_join(sides):
+    """_widening_need of all the plans of several _widening_sides."""
+    need_l, need_r = defaultdict(int), defaultdict(int)
+    for part in sides:
+        for d, more in zip((need_l, need_r), part):
+            for a, n in more.items():
+                d[a] = max(d[a], n)
     return {a: need_l[a] + need_r[a] for a in set(need_l) | set(need_r)}
 
 
@@ -555,8 +640,8 @@ def _widening_from(need, width):
     return at, widen, nwidth
 
 
-def _place_gene(fn):
-    """One gene's rows (run in a forked worker): returns None when the gene's
+def _place_gene(fn, parts=1):
+    """One gene's rows (run in a forked worker; parts > 1: here, over that many processes): returns None when the gene's
     files are copied unchanged, else (file, rows placed, cluster metrics context
     of the rows written or None, final state of the gene's tokens)."""
     c = _CTX
@@ -591,7 +676,7 @@ def _place_gene(fn):
     mset = set(mcols)
     ntd = dict(nt)
     by_tok = {h.split("|")[3]: (h, s) for h, s in natives}
-    nt_of = {h: ntd.get(h, "").replace("-", "") for h, _ in natives}
+    nt_of = {h: ntd.get(h, "").strip("-").replace("-", "") for h, _ in natives}
     ins_cols = [c for c in range(width) if c not in mset]  # insert columns
     # the gene's rows with the exons added to them, and the rows each token is in
     row_sets, rows_of = [], defaultdict(list)
@@ -601,6 +686,8 @@ def _place_gene(fn):
             rows_of[t].append(len(row_sets))
         row_sets.append((ck, ts))
     gene_toks += [h.split("|")[3] for h, _ in natives]
+    recs = sorted(keys.items(), key=lambda kv: kv[0][2])  # recovered exons
+    gene_toks += [token[(gene, key)] for key, _ in recs]
     # rows as {column: residue}; a column is an int or ("new", after, k), a
     # column added after an existing one
     plan, row_nt = {}, {}
@@ -752,20 +839,9 @@ def _place_gene(fn):
                 into.setdefault(k, c)
         return into
 
-    # a grown span that holds none of its records' codons was read in another
-    # frame: those records stay as they are
     off_frame = set()
-    for tok in [t for t in by_tok if t in grow and t not in absorbed]:
-        ns, ne, fr, _ = grow[tok]
-        own = record_codons(tok)
-        if own and not any(key_of(loc0[tok][3], ns, ne, fr + 3 * j) in own for j in range((ne - ns + 1 - fr) // 3)):
-            off_frame.add(tok)
-            absorbed -= {x for x in absorbed if joined_into.get(x) == tok}
-    if off_frame:
-        logv(f"exonfill: {gene}: {len(off_frame)} grown exons off their record's frame; records kept")
-    # residues each row holds, by column, for the disagreement check
-    held = {h.split("|")[3]: _by_column(sq)
-            for h, sq in natives if h.split("|")[3] not in absorbed}
+    held = {}  # residues each row holds, by column, for the disagreement check
+    notes = []  # (record, message, log level)
 
     ref_rows = [sq for _, sq in refs]
 
@@ -799,8 +875,8 @@ def _place_gene(fn):
                 continue
             if sum(len(held[ex[q]]) for q in bb) < BACKBONE_MIN * sum(len(held[t]) for t in ex):
                 # a scrambled row, not a few misplaced exons: left alone
-                logv(f"exonfill: {gene}: {tok} off the in-order backbone of row {ck}, but the backbone is under "
-                     f"{BACKBONE_MIN:.0%} of the row: left", level=3)
+                notes.append((tok, f"exonfill: {gene}: {tok} off the in-order backbone of row {ck}, but the backbone is under "
+                                   f"{BACKBONE_MIN:.0%} of the row: left", 3))
                 continue
             before, after = [q for q in sorted(bb) if q < k], [q for q in sorted(bb) if q > k]
             if not before or not after:
@@ -808,143 +884,235 @@ def _place_gene(fn):
             lo, hi = body[ex[before[-1]]][2] + 1, body[ex[after[0]]][0] - 1
             if any(lo <= body[t][1] <= hi for t in ex if t != tok):
                 # another exon of the row already sits in the gap
-                logv(f"exonfill: {gene}: {tok} off the backbone of row {ck}, gap {lo}-{hi} not empty: left", level=3)
+                notes.append((tok, f"exonfill: {gene}: {tok} off the backbone of row {ck}, gap {lo}-{hi} not empty: left", 3))
                 continue
             if hi - lo + 1 < GAP_MIN_FILL * len(res):
-                logv(f"exonfill: {gene}: {tok} out of order in row {ck}, gap {lo}-{hi} too narrow for {len(res)} aa: left", level=3)
+                notes.append((tok, f"exonfill: {gene}: {tok} out of order in row {ck}, gap {lo}-{hi} too narrow for {len(res)} aa: left", 3))
                 continue
             q = "".join(res)
             now, win = _best_in_columns(q, ref_rows, cur_lo, cur_hi), _best_in_columns(q, ref_rows, lo, hi)
             if not win[1] or win[0] < GAP_SCORE_RATIO * now[0]:
-                logv(f"exonfill: {gene}: {tok} out of order in row {ck}, gap {lo}-{hi}: score {now[0]} now vs {win[0]} in the gap: left", level=3)
+                notes.append((tok, f"exonfill: {gene}: {tok} out of order in row {ck}, gap {lo}-{hi}: score {now[0]} now vs {win[0]} in the gap: left", 3))
                 continue
             fixed = [None] * len(res)
             for qi, c in win[1]:
                 fixed[qi] = c
-            logv(f"exonfill: {gene}: {tok} out of genomic order in row {ck}: moved from columns {cur_lo}-{cur_hi} "
-                 f"into the gap {lo}-{hi} (score {now[0]} -> {win[0]})", level=2)
+            notes.append((tok, f"exonfill: {gene}: {tok} out of genomic order in row {ck}: moved from columns {cur_lo}-{cur_hi} "
+                               f"into the gap {lo}-{hi} (score {now[0]} -> {win[0]})", 2))
             return fixed
         return None
 
-    # natives: unchanged, trimmed, or grown over their refined span
-    for h, s in natives:
-        tok = h.split("|")[3]
-        if tok in absorbed:
-            continue
-        g = None if tok in off_frame else grow.get(tok)
-        if g is not None:
-            sc, _, _, st = loc0[tok]
-            cod = codons_of(sc, st, g[0], g[1], g[2])
-            res = list(translate(cod, args.table))
-            nodes = list(g[3])
-            if len(res) == len(nodes) and len(res) >= MIN_AA:
-                if res and res[-1] == "*":  # the gene's stop codon: in the span, not in the row
-                    res, nodes, cod = res[:-1], nodes[:-1], cod[:-3]
-                # residues the records already hold keep their columns
-                anchor = record_codons(tok)
-                fixed, last = [], -1
-                for j in range(len(res)):
-                    c = anchor.get(key_of(st, g[0], g[1], g[2] + 3 * j))
-                    if c is not None and c > last:
-                        fixed.append(c)
-                        last = c
-                    else:
-                        fixed.append(None)
-                # out of genomic order in a row: placed in the gap between its neighbours (gap_fixed), else as aligned
-                gf = gap_fixed(tok, res, min(held[tok]), max(held[tok])) if held.get(tok) else None
-                if gf:
-                    fixed = gf
-                    moved_toks.append(tok)
-                plan[h] = lay(tok, res, nodes, fixed)
-                held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
-                row_nt[h] = cod
-                loc[tok] = (sc, g[0], g[1], st)
-                trim[tok] = (0, 0, g[0], g[1])  # mark: GFF takes the new span
+    rec_head = {}  # recovered token -> its header
+
+    def lay_out(nats, recs_):
+        """plan, row_nt, held and the token state of these natives and recovered exons. No row may hold one of them and an
+        exon that is not among them."""
+        # a grown span that holds none of its records' codons was read in another
+        # frame: those records stay as they are
+        for tok in dict.fromkeys(h.split("|")[3] for h, _ in nats):
+            if tok not in grow or tok in absorbed:
                 continue
-        a = s
-        ntu = nt_of[h]
-        t = trim.get(tok)
-        rs = _columns(a)
-        if t and len(ntu) == 3 * len(rs):
-            # keep the residues whose codon lies inside the trimmed span
-            sc, os_, oe, st = loc0[tok]
-            span = seqs.get(sc, "")[os_ - 1:oe].upper()
-            if st == "-":
-                span = span.translate(_COMP)[::-1]
-            q = span.find(ntu.upper())
-            _, lo, hi, _ = loc[tok]
-            # a codon's genomic extent: its first base (coding orientation) and the two after
-            ext = lambda k: (k - 2, k) if st == "-" else (k, k + 2)
-            keep = [n for n in range(len(rs)) if q >= 0 and lo <= ext(key_of(st, os_, oe, q + 3 * n))[0]
-                    and ext(key_of(st, os_, oe, q + 3 * n))[1] <= hi]
-            if len(keep) >= MIN_AA:
-                ks = set(keep)
-                la = list(a)
-                for n, i in enumerate(rs):
-                    if n not in ks:
-                        la[i] = "-"
-                a = "".join(la)
-                ntu = "".join(ntu[3 * n:3 * n + 3] for n in keep)
-            else:
+            ns, ne, fr, _ = grow[tok]
+            own = record_codons(tok)
+            if own and not any(key_of(loc0[tok][3], ns, ne, fr + 3 * j) in own for j in range((ne - ns + 1 - fr) // 3)):
+                off_frame.add(tok)
+                absorbed.difference_update([x for x in absorbed if joined_into.get(x) == tok])
+        held.update((h.split("|")[3], _by_column(sq)) for h, sq in nats if h.split("|")[3] not in absorbed)
+
+        # natives: unchanged, trimmed, or grown over their refined span
+        for h, s in nats:
+            tok = h.split("|")[3]
+            if tok in absorbed:
+                continue
+            g = None if tok in off_frame else grow.get(tok)
+            if g is not None:
+                sc, _, _, st = loc0[tok]
+                cod = codons_of(sc, st, g[0], g[1], g[2])
+                res = list(translate(cod, args.table))
+                nodes = list(g[3])
+                if len(res) == len(nodes) and len(res) >= MIN_AA:
+                    if res and res[-1] == "*":  # the gene's stop codon: in the span, not in the row
+                        res, nodes, cod = res[:-1], nodes[:-1], cod[:-3]
+                    # residues the records already hold keep their columns
+                    anchor = record_codons(tok)
+                    fixed, last = [], -1
+                    for j in range(len(res)):
+                        c = anchor.get(key_of(st, g[0], g[1], g[2] + 3 * j))
+                        if c is not None and c > last:
+                            fixed.append(c)
+                            last = c
+                        else:
+                            fixed.append(None)
+                    # out of genomic order in a row: placed in the gap between its neighbours (gap_fixed), else as aligned
+                    gf = gap_fixed(tok, res, min(held[tok]), max(held[tok])) if held.get(tok) else None
+                    if gf:
+                        fixed = gf
+                        moved_toks.append(tok)
+                    plan[h] = lay(tok, res, nodes, fixed)
+                    held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
+                    row_nt[h] = cod
+                    loc[tok] = (sc, g[0], g[1], st)
+                    trim[tok] = (0, 0, g[0], g[1])  # mark: GFF takes the new span
+                    continue
+            a = s
+            ntu = nt_of[h]
+            t = trim.get(tok)
+            rs = _columns(a)
+            if t and len(ntu) == 3 * len(rs):
+                # keep the residues whose codon lies inside the trimmed span
+                sc, os_, oe, st = loc0[tok]
+                span = seqs.get(sc, "")[os_ - 1:oe].upper()
+                if st == "-":
+                    span = span.translate(_COMP)[::-1]
+                q = span.find(ntu.upper())
+                _, lo, hi, _ = loc[tok]
+                # a codon's genomic extent: its first base (coding orientation) and the two after
+                ext = lambda k: (k - 2, k) if st == "-" else (k, k + 2)
+                keep = [n for n in range(len(rs)) if q >= 0 and lo <= ext(key_of(st, os_, oe, q + 3 * n))[0]
+                        and ext(key_of(st, os_, oe, q + 3 * n))[1] <= hi]
+                if len(keep) >= MIN_AA:
+                    ks = set(keep)
+                    la = list(a)
+                    for n, i in enumerate(rs):
+                        if n not in ks:
+                            la[i] = "-"
+                    a = "".join(la)
+                    ntu = "".join(ntu[3 * n:3 * n + 3] for n in keep)
+                else:
+                    loc[tok] = loc0[tok]
+                    trim.pop(tok, None)
+            elif t:
                 loc[tok] = loc0[tok]
                 trim.pop(tok, None)
-        elif t:
-            loc[tok] = loc0[tok]
-            trim.pop(tok, None)
-        rc = _columns(a)
-        gf = None if tok in off_frame or not rc else gap_fixed(tok, [a[i] for i in rc], rc[0], rc[-1])
-        if gf:
-            plan[h] = lay(tok, [a[i] for i in rc], [0] * len(rc), gf)
-            held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
+            rc = _columns(a)
+            gf = None if tok in off_frame or not rc else gap_fixed(tok, [a[i] for i in rc], rc[0], rc[-1])
+            if gf:
+                plan[h] = lay(tok, [a[i] for i in rc], [0] * len(rc), gf)
+                held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
+                row_nt[h] = ntu
+                moved_toks.append(tok)
+                continue
+            plan[h] = held[tok] if a is s and by_tok[tok][0] == h else _by_column(a)
+            held[tok] = plan[h]
             row_nt[h] = ntu
-            moved_toks.append(tok)
-            continue
-        plan[h] = _by_column(a)
-        held[tok] = plan[h]
-        row_nt[h] = ntu
 
-    # recovered exons: every residue of the span, laid out the same way
-    rec_rows = []
-    for key, (kind, src, fr, (codons, nodes)) in sorted(keys.items(), key=lambda kv: kv[0][2]):
-        tok = token[(gene, key)]
-        gene_toks.append(tok)
-        h = "|".join(f0[:3] + [tok, f"{'-' if key[1] == '-' else ''}{fr + 1}", "1"])
-        res, nodes = list(translate(codons, args.table)), list(nodes)
-        if res and res[-1] == "*":
-            res, nodes, codons = res[:-1], nodes[:-1], codons[:-3]
-        if len(res) < _min_aa(src):
-            continue
-        fixed = [None] * len(res)
-        if src == "cut":
-            # a cut piece keeps the columns its residues had in the record
-            rec = next((t for t in by_tok if t not in absorbed and loc0[t][0] == key[0] and loc0[t][3] == key[1]
-                        and loc0[t][1] <= key[3] and key[2] <= loc0[t][2]), None)
-            if rec is not None:
-                if loc[rec][1] <= key[3] and key[2] <= loc[rec][2]:
-                    continue  # the record was left whole
-                anchor, last = anchors(rec), -1
-                for j in range(len(res)):
-                    c = anchor.get(key_of(key[1], key[2], key[3], fr + 3 * j))
-                    if c is not None and c > last:
-                        fixed[j] = last = c
-        plan[h] = lay(tok, res, nodes, fixed)
-        held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
-        row_nt[h] = codons
-        kept[tok] = (kind, src, fr, codons)
-        rec_rows.append(h)
+        # recovered exons: every residue of the span, laid out the same way
+        for key, (kind, src, fr, (codons, nodes)) in recs_:
+            tok = token[(gene, key)]
+            h = "|".join(f0[:3] + [tok, f"{'-' if key[1] == '-' else ''}{fr + 1}", "1"])
+            res, nodes = list(translate(codons, args.table)), list(nodes)
+            if res and res[-1] == "*":
+                res, nodes, codons = res[:-1], nodes[:-1], codons[:-3]
+            if len(res) < _min_aa(src):
+                continue
+            fixed = [None] * len(res)
+            if src == "cut":
+                # a cut piece keeps the columns its residues had in the record
+                rec = next((t for t in by_tok if t not in absorbed and loc0[t][0] == key[0] and loc0[t][3] == key[1]
+                            and loc0[t][1] <= key[3] and key[2] <= loc0[t][2]), None)
+                if rec is not None:
+                    if loc[rec][1] <= key[3] and key[2] <= loc[rec][2]:
+                        continue  # the record was left whole
+                    anchor, last = anchors(rec), -1
+                    for j in range(len(res)):
+                        c = anchor.get(key_of(key[1], key[2], key[3], fr + 3 * j))
+                        if c is not None and c > last:
+                            fixed[j] = last = c
+            plan[h] = lay(tok, res, nodes, fixed)
+            held[tok] = {c: x for c, x in plan[h].items() if isinstance(c, int)}
+            row_nt[h] = codons
+            kept[tok] = (kind, src, fr, codons)
+            rec_head[tok] = h
 
-    at, widen, nwidth = _widening(plan.values(), width)
+    def shares(n):
+        """The gene's natives and recovered exons in at most n lay_out calls: exons linked by a row, a join or a cut together."""
+        up = {t: t for t in gene_toks}
 
-    def render(pl):
-        out = ["-"] * nwidth
-        for c, x in pl.items():
-            out[at(c)] = x
-        return "".join(out)
+        def root(t):
+            while up[t] != t:
+                up[t] = t = up[up[t]]
+            return t
+
+        def link(ts):
+            ts = [t for t in ts if t in up]
+            for t in ts[1:]:
+                up[root(t)] = root(ts[0])
+        for _, ts in row_sets:
+            link(ts)
+        for x, t in joined_into.items():
+            link((x, t))
+        for key, (_, src, _, _) in recs:
+            if src == "cut":
+                link([token[(gene, key)]] + [t for t in by_tok if loc0[t][0] == key[0] and loc0[t][3] == key[1]
+                                             and loc0[t][1] <= key[3] and key[2] <= loc0[t][2]])
+        size = Counter(map(root, gene_toks))
+        load, part = [(0, i) for i in range(n)], {}
+        for t, k in sorted(size.items(), key=lambda x: -x[1]):
+            m, i = heapq.heappop(load)
+            part[t] = i
+            heapq.heappush(load, (m + k, i))
+        got = [([], []) for _ in range(n)]
+        for h, sq in natives:
+            got[part[root(h.split("|")[3])]][0].append((h, sq))
+        for r in recs:
+            got[part[root(token[(gene, r[0])])]][1].append(r)
+        return [x for x in got if x[0] or x[1]]
+
+    def first(share):
+        lay_out(*share)
+        toks = [h.split("|")[3] for h, _ in share[0]] + [token[(gene, key)] for key, _ in share[1]]
+        return _widening_sides(plan.values()), _state(toks), rec_head, off_frame, moved_toks, notes
+
+    def join(got):
+        state = {x[0]: x for g in got for x in g[1]}
+        _take_state((state[t] for t in gene_toks), loc, trim, kept, absorbed)
+        for g in got:
+            rec_head.update(g[2])
+            off_frame.update(g[3])
+            moved_toks.extend(g[4])
+            notes.extend(g[5])
+        return _widening_join([g[0] for g in got])
+
+    def rendered(need):
+        at, _, nwidth = _widening_from(need, width)
+        lines = {}
+        for h, pl in plan.items():
+            out = ["-"] * nwidth
+            for c, x in pl.items():
+                out[at(c)] = x
+            lines[h] = "".join(out)
+        return lines, row_nt
+
+    if parts > 1:
+        need = None
+
+        def join_(got):
+            nonlocal need
+            need = join(got)
+            return need
+        lines = {}
+        for ln, rn in _two_steps(shares(parts), first, join_, rendered):
+            lines.update(ln)
+            row_nt.update(rn)
+        order = {t: i for i, t in enumerate(gene_toks)}
+        moved_toks.sort(key=order.get)
+        notes.sort(key=lambda x: order[x[0]])
+    else:
+        lay_out(natives, recs)
+        need = _widening_need(plan.values())
+        lines, _ = rendered(need)
+    if off_frame:
+        logv(f"exonfill: {gene}: {len(off_frame)} grown exons off their record's frame; records kept")
+    for _, msg, level in notes:
+        logv(msg, level=level)
+
+    _, widen, _ = _widening_from(need, width)
+    rec_rows = [rec_head[t] for t in (token[(gene, key)] for key, _ in recs) if t in rec_head]
     aligned = {h: widen(s) for h, s in refs}
-    rows = [(h, render(plan[h])) for h, _ in natives if h in plan] + [(h, render(plan[h])) for h in rec_rows]
+    rows = [(h, lines[h]) for h, _ in natives if h in lines] + [(h, lines[h]) for h in rec_rows]
     nat_nt = {h: row_nt[h] for h, _ in natives if h in row_nt}
     cand_nt = {h: row_nt[h] for h in rec_rows}
-    rec_rows = [(h, render(plan[h])) for h in rec_rows]
+    rec_rows = [(h, lines[h]) for h in rec_rows]
 
     def gkey(r):
         sc, s, e, _ = loc.get(r[0].split("|")[3], ("", 0, 0, ""))
@@ -967,6 +1135,24 @@ def _place_gene(fn):
         return fn, 0, None, _state(gene_toks), []
     write_fasta(base_aa, aa_out, args.compress)
     return fn, len(rec_rows), _gene_metrics_ctx(aa_out), _state(gene_toks), [(gene, t) for t in moved_toks]
+
+
+def _take_state(state, loc, trim, kept, absorbed):
+    """Takes over the token state (_place_gene's _state) another process ended with."""
+    for t, lv, tv, kv, ab in state:
+        if lv is not None:
+            loc[t] = lv
+        if tv is None:
+            trim.pop(t, None)
+        else:
+            trim[t] = tv
+        kept.pop(t, None)  # kept stays in the order the states come in
+        if kv is not None:
+            kept[t] = kv
+        if ab:
+            absorbed.add(t)
+        else:
+            absorbed.discard(t)
 
 
 def _least_trims(spans):
@@ -1191,38 +1377,20 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
                 seqs=seqs, gene_cols=gene_cols, args=args, locus_cov=locus_cov)
     fns = sorted(os.listdir(aa_dir))
     procs = max(1, int(getattr(args, "processes", 1) or 1))
-    pool = get_context("fork").Pool(procs) if procs > 1 else None
     moved = defaultdict(set)  # gene -> records placed into the gap between their row neighbours
     try:
         # genes in order; each one's tokens are its own, so its final state is copied back as is
-        for r in (pool.imap(_place_gene, fns, chunksize=8) if pool else map(_place_gene, fns)):
+        for r in _by_gene(_place_gene, fns, _split_genes(fns, row_toks, procs), procs):
             if r is None:
                 continue
             fn, n, mctx, state, mv = r
             for g_, t_ in mv:
                 moved[g_].add(t_)
-            for t, lv, tv, kv, ab in state:
-                if lv is not None:
-                    loc[t] = lv
-                if tv is None:
-                    trim.pop(t, None)
-                else:
-                    trim[t] = tv
-                if kv is None:
-                    kept.pop(t, None)
-                else:
-                    kept[t] = kv
-                if ab:
-                    absorbed.add(t)
-                else:
-                    absorbed.discard(t)
+            _take_state(state, loc, trim, kept, absorbed)
             if mctx is not None:
                 written[fn.removesuffix(".gz")] = mctx
                 placed += n
     finally:
-        if pool:
-            pool.close()
-            pool.join()
         _CTX = {}
     reused = set(reuse.values())
     for k in add:
@@ -1304,7 +1472,8 @@ def write_layout(root, orthoset, resolve, bf, seqs, chain_rows, args, gene_cols,
             if f0 not in written and not os.path.exists(p):
                 return []
             ctx[f0] = written[f0] if f0 in written else _build_gene_metrics_ctx(p)
-        cols = {t: v[0] for t, v in ctx[f0][0].items()}
+        nd = ctx[f0][0]
+        cols = {t: set(_columns(nd[t].replace(".", "-"))) for t in {t for _, ts, _ in fam for t in ts} if t in nd}
         have = {frozenset(t) for _, t, _ in fam}
         used = {f[1] for f, _, _ in fam} | {ck for ck, _ in row_toks[gene]}
         extra = []
@@ -1728,28 +1897,25 @@ def write_rows(out, bf, seqs, chain_rows, args, gene_cols):
                      span=span, frame=frame, gid_of=gid_of, loc=loc, row_toks=row_toks)
     fns = [fn for fn in sorted(os.listdir(os.path.join(out, "aa"))) if fn.split(".aa.fa")[0] in row_toks]
     procs = max(1, int(getattr(args, "processes", 1) or 1))
-    pool = get_context("fork").Pool(procs) if procs > 1 else None
     try:
         # genes in order, so the counts keep the serial order of their reasons
         with open(os.path.join(rows_dir, ROWS_TABLE), "w") as rt, open(os.path.join(rows_dir, EXONS_TABLE), "w") as et:
             rt.write(ROWS_HEADER)
             et.write(EXONS_HEADER)
-            for g, made in (pool.imap(_write_gene_rows, fns, chunksize=8) if pool else map(_write_gene_rows, fns)):
+            for g, made in _by_gene(_write_gene_rows, fns, _split_genes(fns, row_toks, procs), procs):
                 got.update(g)
                 if made:
                     rt.write(made[0])
                     et.write(made[1])
     finally:
-        if pool:
-            pool.close()
-            pool.join()
         _ROWS_CTX = {}
     pack_flat(rows_dir)
     return got
 
 
-def _write_gene_rows(fn):
-    """write_rows for one gene file (run in a forked worker); Counter of its rows by outcome."""
+def _write_gene_rows(fn, parts=1):
+    """write_rows for one gene file (run in a forked worker; parts > 1: here, over that many processes): (Counter of its rows
+    by outcome, (its rows.tsv lines, its exons.tsv lines) or None)."""
     c = _ROWS_CTX
     out, seqs, args, gene_cols = c["out"], c["seqs"], c["args"], c["gene_cols"]
     chains, span, frame, gid_of, loc, row_toks = c["chains"], c["span"], c["frame"], c["gid_of"], c["loc"], c["row_toks"]
@@ -1785,91 +1951,116 @@ def _write_gene_rows(fn):
     own_at = _own_exon_index(gene, row_toks[gene], chains, span, frame, loc)
     gene_gids = [g for g in chains if g.startswith(gene + "#") and not chains[g][2]]
     made = []  # (ck, keys, residues, codons, exon rows)
-    for ck, toks in row_toks[gene]:
-        gids = gid_of.get((gene, ck), [])
-        ce = _chain_exons(gids[0], toks, chains, span, frame, loc) if len(gids) == 1 else None
-        if len(gids) != 1:
-            reason = "no single chain"
-        elif ce is None or ce[0][0][0] not in seqs:
-            reason = "exon without a record"
-        elif set(ce[1]) != set(toks) or any(t not in recs for t in toks):
-            reason = "chain and row differ"
-        else:
-            reason = None
-        own = False
-        if reason is not None:
-            # the row has no chain of its own: a chain of its gene that holds exactly its records, else its own records' exons
-            if any(t not in recs for t in toks):
-                got[reason] += 1
-                continue
-            ce = None
-            for g_ in gene_gids:
-                c_ = _chain_exons(g_, toks, chains, span, frame, loc) if gids != [g_] else None
-                if c_ and len(c_[1]) == len(toks) and set(c_[1]) == set(toks) and c_[0][0][0] in seqs:
-                    gids, ce = [g_], c_
-                    break
-            if ce is None:
-                ce = _own_exons(toks, own_at, chains, span, frame)
-                if ce is None or ce[0][0][0] not in seqs:
+
+    def make(rows):
+        """Adds these rows to made and got."""
+        for ck, toks in rows:
+            gids = gid_of.get((gene, ck), [])
+            ce = _chain_exons(gids[0], toks, chains, span, frame, loc) if len(gids) == 1 else None
+            if len(gids) != 1:
+                reason = "no single chain"
+            elif ce is None or ce[0][0][0] not in seqs:
+                reason = "exon without a record"
+            elif set(ce[1]) != set(toks) or any(t not in recs for t in toks):
+                reason = "chain and row differ"
+            else:
+                reason = None
+            own = False
+            if reason is not None:
+                # the row has no chain of its own: a chain of its gene that holds exactly its records, else its own records' exons
+                if any(t not in recs for t in toks):
                     got[reason] += 1
                     continue
-                own = True
-        exons, tok_of, srcs = ce
-        st = exons[0][1]
-        prot, codons, firsts, exon_of, split, fs = _row_cds(exons, seqs, args.table)
-        if own and fs:
-            got[reason + " (own exons out of frame)"] += 1
-            continue
-        if not prot:
-            got["no codons"] += 1
-            continue
-        of_exon = [[] for _ in exons]  # residues of each exon, in order
-        for r, x in enumerate(exon_of):
-            of_exon[x].append(r)
-        nodes = [0] * len(prot)
-        for j in range(len(exons)):
-            own = [r for r in of_exon[j] if not split[r]]
-            path = frame[srcs[j]][1]
-            if len(path) >= len(own):
-                for r, k in zip(own, path):
-                    nodes[r] = k
-        fixed, last, bad = [None] * len(prot), -1, False
-        res = list(prot)
-        anc = [anchors(t) for t in tok_of]
-        for r in range(len(prot)):
-            hit = anc[exon_of[r]].get(firsts[r])
-            if hit is None or split[r]:
+                ce = None
+                for g_ in gene_gids:
+                    c_ = _chain_exons(g_, toks, chains, span, frame, loc) if gids != [g_] else None
+                    if c_ and len(c_[1]) == len(toks) and set(c_[1]) == set(toks) and c_[0][0][0] in seqs:
+                        gids, ce = [g_], c_
+                        break
+                if ce is None:
+                    ce = _own_exons(toks, own_at, chains, span, frame)
+                    if ce is None or ce[0][0][0] not in seqs:
+                        got[reason] += 1
+                        continue
+                    own = True
+            exons, tok_of, srcs = ce
+            st = exons[0][1]
+            prot, codons, firsts, exon_of, split, fs = _row_cds(exons, seqs, args.table)
+            if own and fs:
+                got[reason + " (own exons out of frame)"] += 1
                 continue
-            c, x = hit
-            if not _same_aa(x, res[r]):
-                bad = True
-                break
-            if c > last:
-                fixed[r], last, res[r] = c, c, x
-        if bad:
-            got["residue differs from its record"] += 1
-            continue
-        keys = _lay_row(res, nodes, fixed, mcols, width)
-        ex_rows = []
-        for j, (_, _, s, e, _) in enumerate(exons):
-            rs = of_exon[j]
-            ex_rows.append((j + 1, tok_of[j], s, e, st, rs[0] + 1 if rs else 0, rs[-1] + 1 if rs else 0,
-                            int(bool(rs) and split[rs[0]]), int(bool(rs) and split[rs[-1]]), int(j in fs)))
-        made.append((ck, keys, res, codons, ex_rows))
-        got["written"] += 1
-        if reason is not None:
-            got[f"written from {'its own records' if own else 'another chain'} ({reason})"] += 1
-    if not made:
+            if not prot:
+                got["no codons"] += 1
+                continue
+            of_exon = [[] for _ in exons]  # residues of each exon, in order
+            for r, x in enumerate(exon_of):
+                of_exon[x].append(r)
+            nodes = [0] * len(prot)
+            for j in range(len(exons)):
+                own = [r for r in of_exon[j] if not split[r]]
+                path = frame[srcs[j]][1]
+                if len(path) >= len(own):
+                    for r, k in zip(own, path):
+                        nodes[r] = k
+            fixed, last, bad = [None] * len(prot), -1, False
+            res = list(prot)
+            anc = [anchors(t) for t in tok_of]
+            for r in range(len(prot)):
+                hit = anc[exon_of[r]].get(firsts[r])
+                if hit is None or split[r]:
+                    continue
+                c, x = hit
+                if not _same_aa(x, res[r]):
+                    bad = True
+                    break
+                if c > last:
+                    fixed[r], last, res[r] = c, c, x
+            if bad:
+                got["residue differs from its record"] += 1
+                continue
+            keys = _lay_row(res, nodes, fixed, mcols, width)
+            ex_rows = []
+            for j, (_, _, s, e, _) in enumerate(exons):
+                rs = of_exon[j]
+                ex_rows.append((j + 1, tok_of[j], s, e, st, rs[0] + 1 if rs else 0, rs[-1] + 1 if rs else 0,
+                                int(bool(rs) and split[rs[0]]), int(bool(rs) and split[rs[-1]]), int(j in fs)))
+            made.append((ck, keys, res, codons, ex_rows))
+            got["written"] += 1
+            if reason is not None:
+                got[f"written from {'its own records' if own else 'another chain'} ({reason})"] += 1
+
+    def first(rows):
+        make(rows)
+        return got, _widening_sides([k for _, k, _, _, _ in made])
+
+    def written(need):
+        at, _, nwidth = _widening_from(need, width)
+        lines = []
+        for ck, keys, res, codons, _ in made:
+            a, n_ = ["-"] * nwidth, ["---"] * nwidth
+            for k, x, cod in zip(keys, res, codons):
+                p = at(k)
+                a[p], n_[p] = x, cod
+            lines.append(f"R\t{gene}\t{ck}\t{''.join(a)}\t{''.join(n_)}\t{''.join(res)}\t{''.join(codons)}\n")
+        ex_lines = ["\t".join(map(str, (gene, ck) + x)) + "\n" for ck, _, _, _, ex_rows in made for x in ex_rows]
+        return "".join(lines), "".join(ex_lines)
+
+    if parts > 1:
+        rows, need = row_toks[gene], None
+
+        def join(done):
+            nonlocal need
+            for g, _ in done:
+                got.update(g)
+            need = _widening_join([x for _, x in done])
+            return need
+        texts = _two_steps([rows[len(rows) * i // parts:len(rows) * (i + 1) // parts] for i in range(parts)], first, join, written)
+    else:
+        make(row_toks[gene])
+        need = _widening_need([k for _, k, _, _, _ in made])
+        texts = [written(need)]
+    if not any(x for x, _ in texts):
         return got, None
-    need = _widening_need([k for _, k, _, _, _ in made])
-    at, widen, nwidth = _widening_from(need, width)
     # the gene's MSA widened for its rows is not written: merge widens exonfill's aa/nt from the W line
-    lines = [f"W\t{gene}\t{width}\t" + ",".join(f"{a}:{n}" for a, n in sorted(need.items())) + "\n"]
-    for ck, keys, res, codons, _ in made:
-        a, n_ = ["-"] * nwidth, ["---"] * nwidth
-        for k, x, cod in zip(keys, res, codons):
-            p = at(k)
-            a[p], n_[p] = x, cod
-        lines.append(f"R\t{gene}\t{ck}\t{''.join(a)}\t{''.join(n_)}\t{''.join(res)}\t{''.join(codons)}\n")
-    ex_lines = ["\t".join(map(str, (gene, ck) + x)) + "\n" for ck, _, _, _, ex_rows in made for x in ex_rows]
-    return got, ("".join(lines), "".join(ex_lines))
+    head = f"W\t{gene}\t{width}\t" + ",".join(f"{a}:{n}" for a, n in sorted(need.items())) + "\n"
+    return got, (head + "".join(x for x, _ in texts), "".join(x for _, x in texts))

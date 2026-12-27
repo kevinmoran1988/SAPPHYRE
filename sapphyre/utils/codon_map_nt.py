@@ -31,7 +31,7 @@ def _reconcile_pair_lengths(
     longer so the pair is internally consistent, and log the header + delta so
     the true upstream source can be pinned on a real run.
     """
-    aa_residues = sum(1 for c in aa_seq if c not in "-.")
+    aa_residues = len(aa_seq) - aa_seq.count("-") - aa_seq.count(".")
     expected_nt = aa_residues * 3
     if len(nt_seq) == expected_nt:
         return aa_seq, nt_seq

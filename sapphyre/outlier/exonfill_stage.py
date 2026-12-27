@@ -163,14 +163,15 @@ def _write_chains(resolve, aa_dir, cols, out):
                 continue
             starts, ends, span, size = [], [], {}, {}
             for h, s in _read_msa(os.path.join(aa_dir, files[gene])):
-                idx = [i for i, x in enumerate(s) if x not in "-."]
-                if not idx:
+                n = len(s) - s.count("-") - s.count(".")
+                if not n:
                     continue
+                first, last = len(s) - len(s.lstrip("-.")), len(s.rstrip("-.")) - 1
                 if h.endswith("."):
-                    starts.append(idx[0]); ends.append(idx[-1])
+                    starts.append(first); ends.append(last)
                 elif len(h.split("|")) > 3:
-                    span[h.split("|")[3]] = (idx[0], idx[-1])
-                    size[h.split("|")[3]] = len(idx)
+                    span[h.split("|")[3]] = (first, last)
+                    size[h.split("|")[3]] = n
             if not starts:
                 continue
             starts.sort(); ends.sort()
