@@ -1,8 +1,9 @@
-"""Joins Pass 2 refused only for the host's kept share, judged again once exonfill has completed the scaffolds.
+"""Joins Pass 2 refused only for the host's kept share, judged again with the scaffolds completed by exonfill.
 
 Pass 2 runs on search hits. A shared region of two short exons with one of them missed looks like a copy
 borrowing its neighbour's last exon (kept share under 20%), and the join is refused; exonfill then recovers the
-missed exon, but nothing looked at the refusal again. A refused alternative start is approved when
+missed exon, but nothing looked at the refusal again. So before the genome's exonfill, exonfill is run on the few
+rows around the refused joins alone (_trial). A refused alternative start is approved when
   - its own chain still ends with it: exonfill found no exon of its own after it;
   - the host's chain now has two or more exons after the exon it would replace;
   - the host's row passes merge's coverage floor on its own after exonfill (a weaker one would be dropped there,
@@ -10,11 +11,12 @@ missed exon, but nothing looked at the refusal again. A refused alternative star
   - its donor and the host's acceptor are in phase;
   - the genome after it holds nothing like the scaffold (reference profile, acceptor at the exon start), and no
     assembly gap where one could be hidden.
-Resolve and exonfill then run once more with the approved pairs.
+The approved pairs' genes are then resolved again, and exonfill runs once on the whole genome.
 """
 import csv
 import os
 import re
+import shutil
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -23,9 +25,10 @@ from ..utils.blosum62 import BLOSUM62
 from ..utils.checkpoint import FlatFolder
 from ..utils.common import run_root
 from ..utils.core import logv
-from ..utils.parsers import parse_fasta
+from ..utils.parsers import parse_fasta, write_fasta
 from ..utils.read_through import _COMP, _flank, acceptor_score, donor_score
-from .exonfill_stage import DbGenome
+from . import exonfill_stage
+from .exonfill_stage import REACH, DbGenome
 
 OWN_WINDOW = 6000      # bases searched for an own scaffold, up to the family's next long exon
 OWN_BITS = 30.0        # profile bits (best exon, or two colinear exons less 3) that make one
@@ -109,9 +112,75 @@ def _phase_matched(a, b, genome):
     return bool(left & need)
 
 
-def approve(folder, args):
-    """{(gene, candidate node, kept node)} to join in a second resolve pass."""
+def _names(resolve):
+    """(GFF file, its lines, {record: (gene, scaffold, start, end, strand)}) of a resolve folder."""
+    fn = next((f for f in sorted(os.listdir(resolve)) if f.endswith("_coords.gff")), None)
+    lines = open(os.path.join(resolve, fn)).read().split("\n") if fn else []
+    at = {}
+    for l in lines:
+        f = l.split("\t")
+        if len(f) > 8 and f[2] == "exon":
+            a = dict(x.split("=", 1) for x in f[8].split(";") if "=" in x)
+            at[a["Name"].replace("%26%26", "&&")] = (a.get("Parent"), f[0], int(f[3]), int(f[4]), f[6])
+    return fn, lines, at
+
+
+def _trial(root, trial):
+    """The rows and records within exonfill's reach of a refused join, as a resolve folder of their own under trial.
+    False when no join was refused."""
+    resolve, dest = os.path.join(root, "outlier", "resolve"), os.path.join(trial, "outlier", "resolve")
+    path = os.path.join(resolve, "resolve_deferred.tsv")
+    deferred = [l.rstrip("\n").split("\t") for l in open(path)] if os.path.exists(path) else []
+    if not deferred:
+        return False
+    gff, lines, at = _names(resolve)
+    rows = open(os.path.join(resolve, "resolve_clusters.csv")).read().split("\n")
+    nodes = lambda l: [n.strip() for n in l.split(",")[5].split(";") if n.strip() in at]
+    pairs = {(d[0], n) for d in deferred for n in d[1:3]}
+    # the rows of either record of a join, then every row and record near those
+    near = defaultdict(list)
+    for l in rows[1:]:
+        gene = l.split(",")[0].split(".aa.fa")[0]
+        if l and any((gene, n) in pairs for n in nodes(l)):
+            for n in nodes(l):
+                _, sc, a, b, st = at[n]
+                near[(sc, st)].append((a - REACH, b + REACH))
+    close = lambda n: any(at[n][2] <= b and at[n][3] >= a for a, b in near.get((at[n][1], at[n][4]), ()))
+    keep_rows = [l for l in rows[1:] if l and any(close(n) for n in nodes(l))]
+    keep = {n for l in keep_rows for n in nodes(l)} | {n for n in at if close(n)}
+    genes = {at[n][0] for n in keep} | {d[0] for d in deferred}
+    for sub in ("aa", "nt"):
+        os.makedirs(os.path.join(dest, sub))
+        for fn in os.listdir(os.path.join(resolve, sub)):
+            if fn.split(f".{sub}.fa")[0] in genes:
+                recs = [(h, s) for h, s in parse_fasta(os.path.join(resolve, sub, fn)) if h.endswith(".") or h.split("|")[3] in keep]
+                write_fasta(os.path.join(dest, sub, fn.removesuffix(".gz")), recs, fn.endswith(".gz"))
+    with open(os.path.join(dest, "resolve_clusters.csv"), "w") as fp:
+        fp.write("\n".join([rows[0], *keep_rows]))
+    name = lambda l: next((x[5:] for x in l.split("\t")[8].split(";") if x.startswith("Name=")), "").replace("%26%26", "&&")
+    with open(os.path.join(dest, gff), "w") as fp:
+        fp.write("\n".join(l for l in lines if l.startswith("#") or (l.count("\t") >= 8 and name(l) in keep)))
+    shutil.copy(path, dest)
+    logv(f"Scaffold recheck: {len(deferred)} refused joins, {len(keep_rows)} of {sum(map(bool, rows[1:]))} rows near them")
+    return True
+
+
+def decide(folder, args):
+    """approve() on an exonfill run of the refused joins' neighbourhoods."""
     root = run_root(folder, args.orthoset)
+    trial = os.path.join(root, "outlier", "recheck")
+    shutil.rmtree(trial, ignore_errors=True)
+    try:
+        if not _trial(root, trial) or not exonfill_stage.do_folder(folder, args, "resolve", trial, os.path.join(root, "outlier", "resolve")):
+            return set(), Counter()
+        return approve(folder, args, trial)
+    finally:
+        shutil.rmtree(trial, ignore_errors=True)
+
+
+def approve(folder, args, root=None):
+    """{(gene, candidate node, kept node)} to join when the gene is resolved again."""
+    root = root or run_root(folder, args.orthoset)
     resolve = os.path.join(root, "outlier", "resolve")
     work = FlatFolder(os.path.join(root, "outlier", "exonfill", "work"))
     path = os.path.join(resolve, "resolve_deferred.tsv")

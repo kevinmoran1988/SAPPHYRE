@@ -45,6 +45,7 @@ _RESOLVE_GFF_DATA = None
 # genome and record spans (name -> scaffold, start, end, strand) for Pass 2's read-through check
 _RESOLVE_GENOME = None
 _RESOLVE_LOCS = None
+_RESOLVE_LAST = (None, {})   # (input folder, {gene file: result}) of the last run, for a run on some genes only
 _RESOLVE_APPROVED = frozenset()   # (gene, candidate node, kept node) joins from scaffold_recheck
 
 
@@ -769,8 +770,9 @@ def _resolve_gene(
 
 
 def main(args, sub_dir, approved=frozenset()):
-    """Run the genome resolve entry point. approved: joins scaffold_recheck lets past the kept-share rule."""
-    global _RESOLVE_APPROVED
+    """Run the genome resolve entry point. approved: joins scaffold_recheck lets past the kept-share rule; only their
+    genes are resolved again, the other genes keep the last run's result and files."""
+    global _RESOLVE_APPROVED, _RESOLVE_LAST
     _RESOLVE_APPROVED = frozenset(approved)
     reset_lap()
 
@@ -843,8 +845,9 @@ def main(args, sub_dir, approved=frozenset()):
     if _debug:
         makedirs(log_dir, exist_ok=True)
         # Truncate the log files at start of run
-        with open(path.join(log_dir, "resolve_debug.log"), "w"):
-            pass
+        if not approved:
+            with open(path.join(log_dir, "resolve_debug.log"), "w"):
+                pass
         with open(path.join(log_dir, "cluster_debug.log"), "w"):
             pass
     # Per-gene files from the old global alt-splice log, which later stages overwrote.
@@ -858,6 +861,16 @@ def main(args, sub_dir, approved=frozenset()):
         )
         for gene in genes
     ]
+    known = _RESOLVE_LAST[1] if approved and _RESOLVE_LAST[0] == str(input_folder) else {}
+    again = {g for g, _, _ in _RESOLVE_APPROVED}
+    known = {gene: r for gene, r in known.items() if gene.split(".aa.fa")[0] not in again}
+    todo = [arg for arg in arguments if arg[0] not in known]
+    if known:
+        # nothing of a gene's first result may stay
+        for gene, *_ in todo:
+            for old in (output_aa_folder / gene, output_nt_folder / gene.replace(".aa.", ".nt.")):
+                for p in (old, old.with_name(old.name.removesuffix(".gz")), old.with_name(old.name + ".gz")):
+                    p.unlink(missing_ok=True)
     worker = partial(log_resolved_consensus, debug=_debug, log_dir=log_dir)
 
     # Publish the shared GFF map once: the serial path reads this global, and
@@ -872,12 +885,16 @@ def main(args, sub_dir, approved=frozenset()):
                 initializer=_resolve_pool_init,
                 initargs=(node_to_gff_data,),
             ) as pool:
-                results = pool.starmap(worker, arguments)
+                results = pool.starmap(worker, todo)
         else:
-            results = [worker(*arg) for arg in arguments]
+            results = [worker(*arg) for arg in todo]
     finally:
         # The serial path opened it in this process; the next taxon logs to its own folder.
         _close_debug_log()
+
+    known.update((arg[0], r) for arg, r in zip(todo, results))
+    results = [known[arg[0]] for arg in arguments]
+    _RESOLVE_LAST = (str(input_folder), known)
 
     kicked_sequences = 0
     log_output = []

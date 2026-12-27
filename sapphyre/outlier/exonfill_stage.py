@@ -216,6 +216,7 @@ def _write_chains(resolve, aa_dir, cols, out):
 # fetch all of it, plus margin
 FLANK, FLANK_ROUNDS = 15000, 3
 REACH = FLANK * (FLANK_ROUNDS + 1) + 1000
+LEARN_REACH = 200  # around a chain only read for its splice sites
 # share of the replaced exon's bits an alternative-search exon needs (exonfill default 0.15)
 ALT_SCORE_RATIO = 0.3
 
@@ -249,18 +250,21 @@ def _exonfill_env_opts():
 def _fetch_regions(genome, chains):
     """Each chain's whole span (introns included) +-REACH, merged per scaffold:
     {scaffold: _Scaffold}."""
-    ext, where = {}, {}
+    ext, where, learn = {}, {}, set()
     for line in open(chains):
         f = line.rstrip("\n").split("\t")
         if f[0] == "G":
             where[f[1]] = f[3]
+            if "learn" in f[7:]:
+                learn.add(f[1])
         elif f[0] == "E":
             a, b = sorted((int(f[2]), int(f[3])))
             lo, hi = ext.get(f[1], (a, b))
             ext[f[1]] = (min(lo, a), max(hi, b))
     spans = {}
     for cid, (a, b) in ext.items():
-        spans.setdefault(where[cid], []).append((a - REACH, b + REACH))
+        reach = LEARN_REACH if cid in learn else REACH
+        spans.setdefault(where[cid], []).append((a - reach, b + reach))
     out = {}
     for sc, iv in spans.items():
         length = genome.length(sc)
@@ -449,11 +453,33 @@ def _share_acceptors(bf, skip=frozenset()):
     return n_groups, n_rows
 
 
-def do_folder(folder, args, sub_dir):
+def _add_learn_chains(resolve, aa_dir, cols, chains):
+    """Adds the rows of another resolve folder that chains lacks, marked learn: exonfill reads the genome's splice sites
+    from them and leaves them alone."""
+    have = {line.split("\t")[1] for line in open(chains) if line.startswith("G\t")}
+    every = chains + ".all"
+    _write_chains(resolve, aa_dir, cols, every)
+    with open(chains, "a") as o:
+        for line in open(every):
+            f = line.rstrip("\n").split("\t")
+            if f[0] not in ("G", "E") or f[1] in have:
+                continue
+            if f[0] == "G":
+                if f[7:] == ["passive"]:
+                    have.add(f[1])
+                    continue
+                line = "\t".join(f + ["learn"]) + "\n"
+            o.write(line)
+    os.remove(every)
+
+
+def do_folder(folder, args, sub_dir, root=None, learn_from=None):
+    """root: the run folder to read outlier/<sub_dir> from and write outlier/exonfill to (None: the taxon's own).
+    learn_from: a resolve folder whose rows the genome's splice sites are learned from as well."""
     if not is_genome_by_flag(folder):
         logv(f"Skipping {folder}: not a genome assembly.")
         return True
-    root = run_root(folder, args.orthoset)
+    root = root or run_root(folder, args.orthoset)
     resolve = os.path.join(root, "outlier", sub_dir)
     aa_dir = os.path.join(resolve, "aa")
     out = os.path.join(root, "outlier", "exonfill", "work")
@@ -463,7 +489,7 @@ def do_folder(folder, args, sub_dir):
     t0 = perf_counter()
 
     try:
-        cols = _build_models(aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
+        cols = _build_models(os.path.join(learn_from, "aa") if learn_from else aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
@@ -471,6 +497,8 @@ def do_folder(folder, args, sub_dir):
     chains = os.path.join(out, "chains.tsv")
     genome = DbGenome(folder)
     n_chains, scaffolds, rows = _write_chains(resolve, aa_dir, cols, chains)
+    if learn_from:
+        _add_learn_chains(learn_from, os.path.join(learn_from, "aa"), cols, chains)
 
     # only the chains' neighbourhoods are read, not whole scaffolds
     seqs = _fetch_regions(genome, chains)

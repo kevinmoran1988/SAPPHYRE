@@ -171,19 +171,17 @@ def main(argsobj):
                 _mark_consumed(from_folder)
                 from_folder = "resolve"
 
+                approved, _why = scaffold_recheck.decide(folder, this_args)
+                logv("Scaffold recheck: " + (", ".join(f"{v} {k}" for k, v in _why.most_common()) or "nothing deferred"))
+                # the approved joins change their genes' rows: those genes are resolved again, the others kept
+                if approved and not genome_resolve.main(this_args, resolve_input, approved):
+                    _abort()
+                    return
+
                 logv("Recovering Missing Exons (exonfill).")
                 if not exonfill_stage.main(this_args, from_folder):
                     _abort()
                     return
-                approved, _why = scaffold_recheck.approve(folder, this_args)
-                logv("Scaffold recheck: " + (", ".join(f"{v} {k}" for k, v in _why.most_common()) or "nothing deferred"))
-                if approved:
-                    # the approved joins change the rows, so both stages are run again from resolve's own input
-                    for name in ("resolve", "exonfill"):
-                        rmtree(_folder_path(name), ignore_errors=True)
-                    if not genome_resolve.main(this_args, resolve_input, approved) or not exonfill_stage.main(this_args, from_folder):
-                        _abort()
-                        return
                 _mark_consumed(from_folder)
                 from_folder = "exonfill"
 
