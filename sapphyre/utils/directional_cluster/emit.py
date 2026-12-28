@@ -11,7 +11,7 @@ from .core import (
 )
 from .detection import (
     _classify_module_slots, _coalesce_split_fragments, _detect_paralog_lanes,
-    _monotone_partners, _build_module_slots, _flag_module_pseudogenes, _retained_intron,
+    _monotone_partners, _ordered_base, _build_module_slots, _flag_module_pseudogenes, _retained_intron,
 )
 
 
@@ -426,6 +426,7 @@ def _build_isoform_rows(gene, cluster_index, members_meta, module_slots,
                      _REP_MAX_FOREIGN_OVERHANG,
                      "&&".join(_unit_names(rep_unit)))
             base_units.append(rep_unit)
+        base_units = _ordered_base(expand_slots, base_units, _strand)
 
     # Rep node per slot (longest non-constitutive rec of the chosen unit;
     # dissolved slots -> their survivor). Drives the genome_resolve trim

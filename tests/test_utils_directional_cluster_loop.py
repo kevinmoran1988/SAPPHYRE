@@ -316,3 +316,21 @@ def test__backward_share():
     assert _backward_share({1, 2}, {3, 4}) == 0
     assert _backward_share({3, 4}, {1, 2}) == 1
     assert _backward_share({1, 2}, {1, 2}) == 0.5
+
+
+def test_ordered_base_takes_both_exons_from_one_copy():
+    # GCA_987216935.1 shape (- strand): two copies of two alternative exons; the longer first exon lies in the second
+    # copy, the longer second exon in the first, so picking slot by slot runs back along the genome
+    from sapphyre.utils.directional_cluster.detection import _ordered_base
+
+    def rec(node, lo, hi, g):
+        seq = "".join("A" if lo <= c <= hi else "-" for c in range(300))
+        return quick_rec(f"g|x|y|NODE_{node}|-1", -1, seq, lo, hi + 1, g, "c1")
+
+    x1, y1, x2, y2 = rec("4", 0, 50, 9000), rec("3", 60, 130, 8000), rec("2", 0, 58, 5000), rec("1", 60, 120, 4000)
+    slots = [([[x1], [x2]], "IMX"), ([[y1], [y2]], "IMX")]
+    picked = _ordered_base(slots, [[x2], [y1]], "-")
+    assert picked in ([[x1], [y1]], [[x2], [y2]])
+    # a pick already in order is left alone
+    base = [[x1], [y2]]
+    assert _ordered_base(slots, base, "-") is base

@@ -772,6 +772,30 @@ def _monotone_partners(focal_gi, focal_unit, expand_slots, base_units, strand="+
     return chosen
 
 
+def _ordered_base(expand_slots, base_units, strand):
+    """The base row's units, picked slot by slot, when they run along the genome as along the protein; else the
+    path through one of them (its partners as for an alternative row) with the fewest breaks, then the most columns."""
+    order = sorted((g for g in range(len(expand_slots)) if base_units[g]), key=lambda g: _slot_msa_key(expand_slots[g][0]))
+
+    def breaks(units):
+        spans = [_unit_gpos_span(units[g]) for g in order]
+        if strand == "-":
+            spans = [(-hi, -lo) for lo, hi in spans]
+        return sum(b[0] <= a[1] for a, b in zip(spans, spans[1:]))
+
+    best = (breaks(base_units), 0)
+    if not best[0]:
+        return base_units
+    out = base_units
+    for g in order:
+        path = _monotone_partners(g, base_units[g], expand_slots, base_units, strand)
+        units = [path.get(j, base_units[j]) for j in range(len(base_units))]
+        key = (breaks(units), -len(set().union(*(r.seq_data_coords for u in units if u for r in u))))
+        if key < best:
+            best, out = key, units
+    return out
+
+
 def _lanes_by_anchor(slots, anchor, anchor_units):
     """Assign every slot's units to the lane of the nearest anchor unit
     (by min gpos). None if a slot lands twice in one lane."""
