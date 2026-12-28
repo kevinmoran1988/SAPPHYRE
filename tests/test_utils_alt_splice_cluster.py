@@ -145,6 +145,16 @@ def test__chain_anchors():
     assert _chain_anchors(0, {0: 1, 1: 0}, {0: {"b"}, 1: {"a"}}) == {"a", "b"}
 
 
+def test__nearest_pair():
+    import random
+    from sapphyre.utils.alt_splice_cluster import _nearest_pair
+    rnd = random.Random(1)
+    for _ in range(300):
+        xs, ys = ([rnd.randrange(40) for _ in range(rnd.randint(1, 6))] for _ in range(2))
+        # the plain search over every pair, ties included
+        assert _nearest_pair(sorted(xs), sorted(ys)) == min((abs(x - y), x, y) for x in xs for y in ys)
+
+
 def test__breaks_order():
     from sapphyre.utils.alt_splice_cluster import _breaks_order
     rec = lambda lo, hi, g, st="-": type("R", (), {"min_data_col": lo, "max_data_col": hi, "genomic_start": g,

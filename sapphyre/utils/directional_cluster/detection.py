@@ -5,6 +5,7 @@
   * Module-slot bookkeeping (assign / coalesce / lane detection)
 """
 
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 
 from scipy.stats import mannwhitneyu, wilcoxon
@@ -174,9 +175,12 @@ def _partner_tiled(small, big, members, rec_a, rec_b):
     for m in members:
         if m is rec_a or m is rec_b or not m.seq_data_coords or m.parent != big.parent or m.strand != big.strand:
             continue
-        if sum(big.start <= c <= big.end for c in m.seq_data_coords) >= 0.5 * len(m.seq_data_coords):
+        cols = m.sorted_cols
+        if bisect_right(cols, big.end) - bisect_left(cols, big.start) >= 0.5 * len(cols):
             held |= m.seq_data_coords & priv
-    return len(held) > _TILED_FRACTION * len(priv)
+            if len(held) > _TILED_FRACTION * len(priv):
+                return True
+    return False
 
 
 def _is_module_pair(rec_a, rec_b, median_ref_length=None,
