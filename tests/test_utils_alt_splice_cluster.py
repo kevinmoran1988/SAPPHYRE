@@ -6,6 +6,7 @@ extend by hand; see tests/README.md.
 """
 
 from sapphyre.utils.alt_splice_cluster import _msa_range_gap
+from sapphyre.utils.directional_cluster.core import ResidueScale
 from sapphyre.utils.alt_splice_cluster import _ref_end_cuts
 from sapphyre.utils.alt_splice_cluster import _seam_tol
 from sapphyre.utils.alt_splice_cluster import _seed_iso_counts
@@ -14,9 +15,18 @@ from sapphyre.utils.alt_splice_cluster import _label_base_isoforms
 
 
 def test__msa_range_gap():
-    assert (_msa_range_gap(type('R',(),{'start':0,'end':3})(), type('R',(),{'start':5,'end':8})())) == (2)
-    assert (_msa_range_gap(type('R',(),{'start':0,'end':5})(), type('R',(),{'start':5,'end':8})())) == (0)
-    assert (_msa_range_gap(type('R',(),{'start':0,'end':6})(), type('R',(),{'start':3,'end':9})())) == (None)
+    assert (_msa_range_gap(type('R',(),{'start':0,'end':3})(), type('R',(),{'start':5,'end':8})(), ResidueScale(range(9)))) == (2)
+    assert (_msa_range_gap(type('R',(),{'start':0,'end':5})(), type('R',(),{'start':5,'end':8})(), ResidueScale(range(9)))) == (0)
+    assert (_msa_range_gap(type('R',(),{'start':0,'end':6})(), type('R',(),{'start':3,'end':9})(), ResidueScale(range(9)))) == (None)
+
+
+def test_residue_scale_ignores_gappy_columns():
+    # 100 residues, one conserved column in ten: the same protein in a ten times wider alignment
+    narrow, wide = ResidueScale(range(100)), ResidueScale(range(0, 1000, 10))
+    for a, b in ((0, 1), (0, 5), (20, 70), (70, 20)):
+        assert narrow.gap(a, b) == wide.gap(10 * a, 10 * b)
+    assert narrow.gap(0, 1) == 0 and narrow.gap(20, 70) == 49 and narrow.gap(70, 20) < 0
+    assert len(wide) == 100
 
 
 def test__seam_tol():
@@ -309,7 +319,7 @@ def test__term_eval_rejects_a_candidate_holding_an_inner_kept_exon():
             "cols": c1.seq_data_coords | c2.seq_data_coords, "ids": set(c1.ids) | set(c2.ids),
             "cov": 0.3, "strand": "+", "parent": "chr"}
     cand["span"] = min(cand["cols"]), max(cand["cols"])
-    ok, why = asc._term_eval(cand, asc.HostPlace(0, host, "+"), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+    ok, why = asc._term_eval(cand, asc.HostPlace(0, host, "+", asc.ResidueScale(range(300))), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
     assert not ok and why == "candidate has its own NODE_62 (NODE_52)"
 
 

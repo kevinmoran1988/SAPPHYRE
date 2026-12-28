@@ -19,7 +19,7 @@ def _judge():
     cand = {"source": "cluster", "cluster_idx": 5, "recs": [c], "nodes": {c.node}, "cols": set(c.seq_data_coords),
             "ids": set(c.ids), "cov": 0.5, "strand": "+", "parent": "chr"}
     cand["span"] = min(cand["cols"]), max(cand["cols"])
-    return asc._term_eval(cand, asc.HostPlace(0, host, "+"), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+    return asc._term_eval(cand, asc.HostPlace(0, host, "+", asc.ResidueScale(range(300))), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
 
 
 def test_a_join_refused_for_the_kept_share_alone_is_deferred_then_allowed_when_approved():

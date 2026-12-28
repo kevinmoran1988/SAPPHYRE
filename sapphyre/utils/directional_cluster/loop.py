@@ -22,7 +22,7 @@ from .detection import (
 from .walk_state import Candidate, WalkState
 
 
-# columns a frontier must have jumped past the cluster for the rewind to drop it
+# residues a frontier must have jumped past the cluster for the rewind to drop it
 _JUMP_MIN_GAP = 20
 # Frontier-spike eviction is skipped on tiny clusters, where a
 # disjoint frontier is more likely real structure than a stray.
@@ -31,16 +31,17 @@ _MIN_SPIKE_EVICT_MEMBERS = 3
 # even in a 1-2 member cluster (a 12-col intron hit accepted after exon 1 made
 # the real exon 2 look out of order and split the gene).
 _SHORT_SPIKE_COLS = 40
-# A spike jumps a large MSA distance past its predecessor; a normal
+# A spike jumps a large distance along the protein past its predecessor; a normal
 # exon boundary abuts it. Fraction of max_gap the jump must exceed.
 _SPIKE_GAP_FRACTION = 0.25
 # Spike guard: min gap (fraction of max_gap) rec must clear past the
-# frontier's end to count as jumped-ahead, not a contiguous next exon.
-_SPIKE_MIN_FRONTIER_GAP_FRACTION = 0.1
+# frontier's end to count as jumped-ahead. Longer than one exon (a tenth of the
+# protein), so a gene that only misses a short exon keeps the exon after it.
+_SPIKE_MIN_FRONTIER_GAP_FRACTION = 0.2
 # Stray skip-in-place: a single out-of-order record behind the frontier,
 # fully contained and tiny, is held aside instead of breaking the cluster.
 _STRAY_MIN_OVERLAP = 0.95
-# Max fraction of the alignment (via max_gap ~ 0.5*aln) a stray may span.
+# Max size of a stray, as a fraction of max_gap (half the protein).
 _STRAY_SIZE_FRACTION = 0.10
 # Intron-split tiling-fragment rescue: min cluster overlap for a partial
 # module half to be treated as an in-array tile rather than a break.
@@ -249,7 +250,7 @@ class StrandWalk(WalkState):
         # checked as a spike even in a 1-2 member cluster.
         far_jump = (rec.min_data_col is not None
                     and current_rec.max_data_col is not None
-                    and rec.min_data_col - current_rec.max_data_col
+                    and self.scale.gap(current_rec.max_data_col, rec.min_data_col)
                     > self.max_gap)
         if ((len(self.members_meta) >= _MIN_SPIKE_EVICT_MEMBERS
              or len(rec.seq_data_coords) <= _SHORT_SPIKE_COLS
@@ -266,7 +267,7 @@ class StrandWalk(WalkState):
                 and _lookahead_extends_walk(
                     spike_next, idx + 1, self.strand_ids, current_rec,
                     self.max_id_distance)
-                and rec.min_data_col - current_rec.max_data_col
+                and self.scale.gap(current_rec.max_data_col, rec.min_data_col)
                 > self.max_gap * _SPIKE_MIN_FRONTIER_GAP_FRACTION):
             self.held_seeds.append(rec)
             _dbg("  => SKIP spike %s (jumped ahead; next %s continues "
@@ -964,9 +965,9 @@ class StrandWalk(WalkState):
         if self.current_direction is not None and direction != self.current_direction:
             return False
         if direction == "forward":
-            gap = rec.min_data_col - max(self.cluster_coords)
+            gap = self.scale.gap(max(self.cluster_coords), rec.min_data_col)
         else:
-            gap = min(self.cluster_coords) - rec.max_data_col
+            gap = self.scale.gap(rec.max_data_col, min(self.cluster_coords))
         return -_WALL_BRIDGE_MAX_OVERLAP_COLS <= gap <= _WALL_BRIDGE_MAX_GAP_COLS
 
     def _try_spike_eviction(self, rec, current_rec, idx):
@@ -995,9 +996,9 @@ class StrandWalk(WalkState):
         # fragment sits a large fraction of the alignment past its
         # predecessor.
         if current_rec.min_data_col > prev_last.max_data_col:
-            spike_gap = current_rec.min_data_col - prev_last.max_data_col
+            spike_gap = self.scale.gap(prev_last.max_data_col, current_rec.min_data_col)
         else:
-            spike_gap = prev_last.min_data_col - current_rec.max_data_col
+            spike_gap = self.scale.gap(current_rec.max_data_col, prev_last.min_data_col)
         if spike_gap <= self.max_gap * _SPIKE_GAP_FRACTION:
             return None
         spike_snap = self.accept_snapshots[-1]
@@ -1124,12 +1125,12 @@ class StrandWalk(WalkState):
                 return False
             if (r_direction or self.current_direction or "forward") == "reverse":
                 edge = min(self.cluster_coords)
-                gap = edge - dropped.max_data_col
+                gap = self.scale.gap(dropped.max_data_col, edge)
                 inside = (rec.max_data_col < edge + _CONTAINMENT_EDGE_TOL
                           and rec.min_data_col >= dropped.min_data_col)
             else:
                 edge = max(self.cluster_coords)
-                gap = dropped.min_data_col - edge
+                gap = self.scale.gap(edge, dropped.min_data_col)
                 inside = (rec.min_data_col > edge - _CONTAINMENT_EDGE_TOL
                           and rec.max_data_col <= dropped.max_data_col)
             if gap < _JUMP_MIN_GAP or not inside:

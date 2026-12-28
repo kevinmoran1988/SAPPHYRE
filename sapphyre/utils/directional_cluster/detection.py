@@ -425,7 +425,7 @@ def _genomic_reach(recs, parent):
 def classify_candidate(
     rec, cluster_members, cluster_coords, frontier_rec, current_direction,
     max_gap, max_candidate_overlap, min_new_fraction, min_new_coverage,
-    median_ref_length, genome_gap=False,
+    median_ref_length, genome_gap=False, scale=None,
 ):
     """Compute (extends, overlaps, direction, metrics) for a candidate.
 
@@ -450,9 +450,8 @@ def classify_candidate(
         new_fraction >= min_new_fraction or new_coverage >= min_new_coverage
     )
 
-    cluster_overlap = get_overlap(
-        rec.start, rec.end, frontier_rec.start, frontier_rec.end, -(max_gap) + 1,
-    )
+    left, right = ((frontier_rec, rec) if rec.start >= frontier_rec.start else (rec, frontier_rec))
+    cluster_overlap = right.start < left.end or scale.gap(left.end - 1, right.start) < max_gap
     direction = None
     if rec.start == frontier_rec.start and rec.end == frontier_rec.end:
         direction = current_direction

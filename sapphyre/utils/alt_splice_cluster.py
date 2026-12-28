@@ -21,6 +21,7 @@ from .directional_cluster import (
     ClusterMember,
     ClusterResult,
     IsoformRow,
+    ResidueScale,
     get_min_distance,
     _bare,
     _cluster_ids_pass1,
@@ -167,7 +168,7 @@ def _id_distance(cand_lo, cand_hi, cand_ids, bounds, ids):
 # Pass 2 - cluster info & candidate construction (role-filter only)
 # ---------------------------------------------------------------------------
 
-# Below this MSA-col gap, an anchor exon abuts the body and reads as a split-
+# Below this gap in residues, an anchor exon abuts the body and reads as a split-
 # alignment continuation (one block in two records), not a distinct exon.
 _MIN_ANCHOR_MSA_GAP = 15
 
@@ -187,15 +188,15 @@ def _ref_end_cuts(ref_coords):
     return cols[k], cols[len(cols) - 1 - k]
 
 
-def _msa_range_gap(rec_a, rec_b):
-    """MSA-col gap between two records' span ranges: the integer gap (0 if
+def _msa_range_gap(rec_a, rec_b, scale):
+    """Gap in residues between two records' span ranges: the integer gap (0 if
     abutting) when disjoint, or None when they overlap (shared MSA territory =
     a real anchor, not a clean split). Body-fragment detection needs disjoint
     spans."""
     if rec_a.end <= rec_b.start:
-        return rec_b.start - rec_a.end
+        return scale.gap(rec_a.end - 1, rec_b.start)
     if rec_b.end <= rec_a.start:
-        return rec_a.start - rec_b.end
+        return scale.gap(rec_b.end - 1, rec_a.start)
     return None
 
 
@@ -208,6 +209,7 @@ def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
     case it is the terminal exon of a complete copy and stays an anchor."""
     # Reference termini zones, for the completes-the-gene exemption below.
     lo_cut, hi_cut = _ref_end_cuts(ref_coords) if ref_coords else (None, None)
+    scale = ResidueScale(ref_coords)
     info = []
     for cr in cluster_results:
         extending = [m for m in cr.members if m.role == "extending"]
@@ -240,7 +242,7 @@ def _build_cluster_info(cluster_results, large_thresh, ref_coords=frozenset()):
                 if ov / max(1, len(r.seq_data_coords)) >= 0.70:
                     continue
                 if is_module:
-                    gap = _msa_range_gap(r, largest)
+                    gap = _msa_range_gap(r, largest, scale)
                     # Body-class sized + MSA-adjacent = body-fragment.
                     is_close = gap is not None and gap < _MIN_ANCHOR_MSA_GAP
                     is_body_sized = (len(r.seq_data_coords)
@@ -334,12 +336,12 @@ def _link_allowed(link, allowed, near, far, host_gap, strand_walls):
 _EXON_SPLIT_BP = 20
 
 
-def _same_exon(up, down, strand):
+def _same_exon(up, down, strand, scale):
     """True if records up and down (in MSA order) are contiguous pieces of one exon."""
     if up.genomic_start is None or down.genomic_start is None:
         return False
     col_gap = down.min_data_col - up.max_data_col
-    if col_gap >= _MIN_ANCHOR_MSA_GAP:
+    if col_gap > 0 and scale.gap(up.max_data_col, down.min_data_col) >= _MIN_ANCHOR_MSA_GAP:
         return False
     # Genomic end estimated from the start and three bases per residue.
     if strand == "-":
@@ -351,11 +353,11 @@ def _same_exon(up, down, strand):
     return gap <= _EXON_SPLIT_BP
 
 
-def _exon_groups(slots, strand):
+def _exon_groups(slots, strand, scale):
     """Host records grouped into exons: MSA-ordered runs of contiguous pieces."""
     groups = []
     for r in sorted(slots, key=lambda r: (r.min_data_col, r.max_data_col)):
-        if groups and _same_exon(groups[-1][-1], r, strand):
+        if groups and _same_exon(groups[-1][-1], r, strand, scale):
             groups[-1].append(r)
         else:
             groups.append([r])
@@ -416,7 +418,7 @@ def _cols_past(s, cut, mode):
 class HostPlace:
     """What _pass2_terminal asks of one host's records on one contig and strand, worked out once."""
 
-    def __init__(self, di, recs, strand):
+    def __init__(self, di, recs, strand, scale):
         self.di, self.recs = di, recs
         self.ids = {i for r in recs for i in r.ids}
         self.id_lim = (min(self.ids), max(self.ids))
@@ -424,7 +426,7 @@ class HostPlace:
         self.cols = set().union(*(r.seq_data_coords for r in recs))
         # each exon: (its records, its data columns, the seam it may share with a neighbour)
         self.exons = []
-        for grp in _exon_groups(recs, strand):
+        for grp in _exon_groups(recs, strand, scale):
             n = sum(len(s.seq_data_coords) for s in grp)
             self.exons.append((grp, n, max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * n))))
         self.iso = None  # (records of the host's alternative rows here, their genomic positions)
@@ -759,6 +761,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     # reference C-terminus) is never a candidate, unless its body is an array of pieces.
     large_thresh = median_ref_length * 0.40
     info = _build_cluster_info(cluster_results, large_thresh, ref_coords)
+    scale = ResidueScale(ref_coords)
     c_end = _ref_end_cuts(ref_coords)[1]
     cands = []
     for ci, ch in enumerate(chains):
@@ -842,7 +845,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             by_place[(r.parent, r.strand)].append(r)
         for place, recs in by_place.items():
             if len(recs) >= 2:
-                host_slots.setdefault(place, []).append(HostPlace(di, recs, place[1]))
+                host_slots.setdefault(place, []).append(HostPlace(di, recs, place[1], scale))
 
     # Rounds: a candidate with no host in reach waits until a frontier grows toward it.
     pending = cands

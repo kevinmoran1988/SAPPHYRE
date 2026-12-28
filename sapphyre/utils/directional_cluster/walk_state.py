@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from .core import (
-    _dbg, get_min_distance, _bare, ClusterMember, _has_wall_between,
+    _dbg, get_min_distance, _bare, ClusterMember, ResidueScale, _has_wall_between,
 )
 from .detection import (
     classify_candidate, _is_module_of_any, _module_partners, _assign_module_slot, _tiling_pair,
@@ -33,7 +33,8 @@ class WalkState:
                  wall_positions, ref_columns, jump_rewind):
         self.gene = gene
         self.max_id_distance = max_id_distance
-        self.max_gap = max_gap
+        self.scale = ResidueScale(ref_coords)
+        self.max_gap = max_gap  # residues
         self.ref_coords = ref_coords
         self.median_ref_length = median_ref_length
         self.req_seq_coverage = req_seq_coverage
@@ -79,14 +80,14 @@ class WalkState:
         return classify_candidate(
             rec, self._member_recs(), self.cluster_coords, frontier, self.current_direction,
             self.max_gap, self.max_candidate_overlap, self.min_new_fraction,
-            self.min_new_coverage, self.median_ref_length, genome_gap=genome_gap)
+            self.min_new_coverage, self.median_ref_length, genome_gap=genome_gap, scale=self.scale)
 
     def _continues(self, nxt, rec, direction="forward"):
         """True if nxt extends a cluster made of rec alone."""
         return classify_candidate(
             nxt, [rec], rec.seq_data_coords, rec, direction,
             self.max_gap, self.max_candidate_overlap, self.min_new_fraction,
-            self.min_new_coverage, self.median_ref_length)[0]
+            self.min_new_coverage, self.median_ref_length, scale=self.scale)[0]
 
     def _pairs_as_module(self, rec, members=None):
         """True if rec is a module alternative of a member (or of the given records). Gates relax only

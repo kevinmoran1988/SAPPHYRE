@@ -45,7 +45,7 @@ _FRONTIER_RECOVER_CAP = 0.80  # above this, frontier overlap is a copy not a sea
 # A frontier shorter than this fraction of the gene is a short MXE
 # alternative, not a full-length copy; the recover-cap escape is suppressed.
 _RECOVER_MIN_FRONTIER_FRACTION = 0.10
-_MIN_LOOKAHEAD_EXTENSION = 10   # MSA cols past frontier required to count as
+_MIN_LOOKAHEAD_EXTENSION = 10   # residues past frontier required to count as
                                 # a real column-walk extension (filters out
                                 # alignment-edge slop where another gene's
                                 # last exon crosses frontier.end by 1-2 cols)
@@ -668,6 +668,22 @@ def _nothing_past_frontier(rec, idx, strand_ids, cluster_coords, max_id_distance
     return True
 
 
+class ResidueScale:
+    """Distance along the protein: the conserved reference columns between two alignment columns. Alignments
+    are several times wider than the protein, and by a different factor in each family, so a gap in columns
+    means nothing by itself."""
+
+    def __init__(self, ref_coords):
+        self.cols = sorted(ref_coords)
+
+    def gap(self, left, right):
+        """Conserved positions strictly between columns left and right; minus the shared ones when they cross."""
+        return bisect.bisect_left(self.cols, right) - bisect.bisect_right(self.cols, left)
+
+    def __len__(self):
+        return len(self.cols)
+
+
 def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
                              max_id_distance):
     """Chain walk forward from rec; True if some peek extends past frontier.
@@ -698,7 +714,7 @@ def _lookahead_extends_walk(rec, idx, strand_ids, frontier_rec,
             if _at_frontier_position(peek, frontier_rec):
                 continue
             break
-        if peek.end - frontier_end >= _MIN_LOOKAHEAD_EXTENSION:
+        if sum(c >= frontier_end for c in peek.seq_data_coords) >= _MIN_LOOKAHEAD_EXTENSION:
             return True
         prev = peek
     return False

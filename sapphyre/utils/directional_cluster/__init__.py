@@ -49,6 +49,7 @@ from .core import (
     ClusterMember,
     ClusterResult,
     IsoformRow,
+    ResidueScale,
     quick_rec,
     determine_direction,
     node_to_ids,
@@ -106,7 +107,7 @@ def cluster_gene(gene, candidates, node_to_gff_data, ref_coords,
         return [], set(), ([] if output_csv else None)
 
     wall_positions = compute_wall_positions(ids, node_to_gff_data, gene)
-    max_gap_size = round(alignment_len * 0.5)
+    max_gap_size = round(len(ref_coords) * 0.5)
 
     return cluster_ids(
         gene, ids, max_id_distance, max_gap_size,

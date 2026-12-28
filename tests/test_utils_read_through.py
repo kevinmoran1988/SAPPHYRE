@@ -57,7 +57,7 @@ def test_kept_share_counts_without_the_read_through():
     cand["span"] = min(cand["cols"]), max(cand["cols"])
 
     def judge():
-        return asc._term_eval(cand, asc.HostPlace(0, host, "+"), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
+        return asc._term_eval(cand, asc.HostPlace(0, host, "+", asc.ResidueScale(range(300))), 0.9, 0, "N", frozenset(range(300)), 230, [], {}, None, (), 10**6)
 
     ok, why = judge()
     assert not ok and "kept share 0.17" in why
