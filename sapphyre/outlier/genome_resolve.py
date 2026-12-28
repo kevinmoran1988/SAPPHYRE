@@ -1043,13 +1043,13 @@ def main(args, sub_dir, approved=frozenset()):
                 filtered.append(row)
         csv_log = filtered
 
-    if csv_log:
-        with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
-            csv_fp.write(
-                "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group,group_primary\n"
-            )
-            csv_fp.write("\n".join(csv_log))
+    # written even with no cluster left, as the later steps open it
+    with output_folder.joinpath("resolve_clusters.csv").open("w") as csv_fp:
+        csv_fp.write(
+            "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
+            "ambiguous_fraction,nodes_in_cluster,pseudogenic,isoform_type,pass2_group,group_primary\n"
+        )
+        csv_fp.write("\n".join(csv_log))
 
     if have_gff and gff_lines:
         resolve_gff_path = output_folder / f"{args.orthoset}_resolve_coords.gff"

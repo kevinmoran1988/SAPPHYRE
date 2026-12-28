@@ -188,3 +188,29 @@ def test_no_region_is_ruled_out_only_where_the_consensus_has_none():
         ruled_out += not may
         regions += found
     assert ruled_out > 500 and regions > 500
+
+
+def test_cluster_file_is_written_when_no_cluster_is_left(tmp_path, monkeypatch):
+    # chelicerate genomes against the UGT set: the one hit left is too short, and exonfill then opens this file
+    import csv
+    from argparse import Namespace
+
+    from sapphyre.outlier import genome_resolve as gr
+
+    monkeypatch.chdir(tmp_path)
+    taxon = tmp_path / "datasets" / "T1.fa"
+    (taxon / "sequences").mkdir(parents=True)
+    (taxon / "sequences" / "genomic.json").write_text('{"is_genome": true}')
+    blosum = taxon / "OS" / "iteration1" / "outlier" / "blosum"
+    for kind in ("aa", "nt"):
+        (blosum / kind).mkdir(parents=True)
+    ref = "MKVLAAGIFG" * 10
+    (blosum / "aa" / "g1.aa.fa").write_text(f">g1|r1|R|.\n{ref}\n>g1|q|T|NODE_1|1|1\n{ref[:10] + '-' * 90}\n")
+    (blosum / "nt" / "g1.nt.fa").write_text(f">g1|q|T|NODE_1|1|1\n{'ATGAAAGTGCTGGCGGCGGGCATTTTTGGC' + '-' * 270}\n")
+    (blosum / "OS_coords.gff").write_text(
+        "##gff-version 3\nsc1\tSapphyre\texon\t100\t129\t30.0\t+\t.\tName=1;Parent=g1;\n")
+    gr.main(Namespace(INPUT=str(taxon), orthoset="OS", compress=False, debug=0, processes=1,
+                      resolve_consensus=0.65, resolve_min_ambig=7, resolve_region_overlap=0.15), "blosum")
+    with open(taxon / "OS" / "iteration1" / "outlier" / "resolve" / "resolve_clusters.csv") as fp:
+        reader = csv.DictReader(fp)
+        assert list(reader) == [] and "nodes_in_cluster" in reader.fieldnames
