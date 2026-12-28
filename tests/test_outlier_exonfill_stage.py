@@ -86,3 +86,9 @@ def test_a_row_ending_at_its_own_stop_is_measured_to_its_end(tmp_path, monkeypat
     _chain_files(tmp_path, [("24", "BASE", 0.9, 1, 40), ("24_1", "C-terminal", 0.8, 1, 20)])
     (tmp_path / "exonfill.gff3").write_text("NC_1\tx\texon\t101\t130\t.\t+\t.\tParent=Alpha#24_1;stop=1\n")
     assert _tagged_chains(str(tmp_path), {"NC_1": "A" * 200}, str(tmp_path), 1) == set()
+
+
+def test_only_references_with_their_own_start_are_handed_over(tmp_path):
+    dest = tmp_path / "refs"
+    exonfill_stage._write_refs([("g1", ["--MKL-V*", "..KLVW", "mst-"]), ("g2", ["-KLV"])], str(dest))
+    assert dest.read_text() == "g1\tMKLV\ng1\tMST\n"

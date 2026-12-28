@@ -100,7 +100,17 @@ def _read_msa(path):
     return recs
 
 
-def _build_models(aa_dir, out_dir, dest, procs):
+def _write_refs(genes, dest):
+    """gene <tab> protein of each reference that kept its own start: exonfill picks a missing first exon by them."""
+    with open(dest, "w") as f:
+        for gene, rows in genes:
+            for s in rows:
+                p = s.replace("-", "").replace(".", "").rstrip("*").upper()
+                if p.startswith("M"):
+                    f.write(f"{gene}\t{p}\n")
+
+
+def _build_models(aa_dir, out_dir, dest, procs, refs_out=None):
     """--nostats models from each gene's reference rows, built in `procs` bathbuild
     batches (Stockholm, one alignment per gene) and written to dest in gene-file
     order; {gene: MSA column (MAP) of each match node}."""
@@ -108,6 +118,8 @@ def _build_models(aa_dir, out_dir, dest, procs):
     with ThreadPoolExecutor(procs) as ex:
         refs = list(ex.map(lambda fn: [s for h, s in _read_msa(os.path.join(aa_dir, fn)) if h.endswith("|.")], fns))
     genes = [(fn.split(".aa.fa")[0], r) for fn, r in zip(fns, refs) if r]
+    if refs_out:
+        _write_refs(genes, refs_out)
     size = -(-len(genes) // procs) if genes else 1
     runs = []
     for b in range(0, len(genes), size):
@@ -490,7 +502,8 @@ def do_folder(folder, args, sub_dir, root=None, learn_from=None):
     t0 = perf_counter()
 
     try:
-        cols = _build_models(os.path.join(learn_from, "aa") if learn_from else aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes))
+        cols = _build_models(os.path.join(learn_from, "aa") if learn_from else aa_dir, os.path.join(out, "models"), os.path.join(out, "models.bhmm"), max(1, args.processes),
+                             refs_out=os.path.join(out, "chains.tsv.refs"))
     except RuntimeError as e:
         logerr(f"exonfill failed: {e}")
         return False
@@ -520,6 +533,7 @@ def do_folder(folder, args, sub_dir, root=None, learn_from=None):
         # rebuilt every run, so not kept
         shutil.rmtree(os.path.join(out, "models"), ignore_errors=True)
         os.remove(os.path.join(out, "models.bhmm"))
+        os.remove(chains + ".refs")
     logv(f"exonfill: done ({perf_counter() - t1:.1f}s)")
     t_s = perf_counter()
     skip = _tagged_chains(out, seqs, resolve, max(1, args.processes))
