@@ -722,8 +722,9 @@ def _ext_crossing(ext, slots, mode, others):
 def _extend_rows(isoforms, host_ext, final, p1_results, node_to_rec, ref_coords,
                  median_ref_length):
     """Add each join's extension records to the host's rows that hold the host exons it
-    attached to, each record only where the row lacks its columns, then drop rows that became
-    copies of their BASE.
+    attached to, each record only where the row lacks its columns and it follows the row's own
+    exons along the gene as it does in the alignment, then drop rows that became copies of
+    their BASE.
     After an alternative join, same-end alternatives keep their own terminus."""
     if not host_ext:
         return list(isoforms)
@@ -740,14 +741,13 @@ def _extend_rows(isoforms, host_ext, final, p1_results, node_to_rec, ref_coords,
                     continue
                 if iso.label == same_end and not completion:
                     continue
-                cols = set()
-                for nd in iso.nodes:
-                    r = _resolve_node(node_to_rec, nd)
-                    if r is not None:
-                        cols.update(r.seq_data_coords)
-                # record by record: one mostly on the row's columns is left out, not the rest with it
+                own = [r for r in (_resolve_node(node_to_rec, nd) for nd in iso.nodes) if r is not None]
+                cols = set().union(*(r.seq_data_coords for r in own))
+                # record by record: one mostly on the row's columns, or on the wrong side of the row's
+                # own alternative, is left out, not the rest with it
                 add = [r for r in recs if _bare(r.node) not in held
-                       and len(r.seq_data_coords - cols) >= _TERM_MIN_FIT * len(r.seq_data_coords)]
+                       and len(r.seq_data_coords - cols) >= _TERM_MIN_FIT * len(r.seq_data_coords)
+                       and not _breaks_order([r], own)]
                 if not add:
                     continue
                 iso.nodes = sorted(held | {_bare(r.node) for r in add})

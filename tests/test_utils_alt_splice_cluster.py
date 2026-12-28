@@ -192,9 +192,10 @@ def test__reparent_alt_isoforms_keeps_the_alternative_s_end():
     assert [r.label for r in rows] == ["BASE", "N-terminal", "C-terminal"]  # only the moved row is retyped
 
 
-def _rec(node, cols):
+def _rec(node, cols, start=None):
     cols = set(cols)
-    return type("R", (), {"node": node, "seq_data_coords": cols,
+    return type("R", (), {"node": node, "seq_data_coords": cols, "parent": "s", "strand": "+",
+                          "genomic_start": 3 * min(cols) if start is None else start,
                           "min_data_col": min(cols), "max_data_col": max(cols)})()
 
 
@@ -287,6 +288,27 @@ def test__retype_extended():
     rows = [row(None, ["a", "b", "c"], "BASE"), row(1, ["a", "b2", "c"], "N-terminal")]
     _retype_extended(rows, set(), recs)
     assert rows[1].label == "N-terminal"           # hosts without an extension are left alone
+
+
+def test__extend_rows_leaves_out_an_end_behind_the_rows_own_alternative():
+    # GR 5A shape: a shared first exon, then two arrays of a middle and a last exon; both last exons complete the host
+    from sapphyre.utils.alt_splice_cluster import _extend_rows
+    from sapphyre.utils.directional_cluster.core import IsoformRow
+    recs = {"f": _rec("f", range(0, 50), 1000), "m1": _rec("m1", range(50, 200), 2000), "l1": _rec("l1", range(200, 250), 3000),
+            "m2": _rec("m2", range(50, 200), 4000), "l2": _rec("l2", range(200, 250), 5000)}
+
+    def rows():
+        return [IsoformRow(gene="g", cluster_index=0, isoform_suffix=suf, count=2, coverage=0.8, ambiguous_positions=0,
+                           ambiguous_fraction=0.0, nodes=nodes, label=label)
+                for suf, nodes, label in ((None, ["f", "m1"], ""), (1, ["f", "m2"], "C-terminal"))]
+
+    slots = [frozenset({"f"}), frozenset({"m1", "m2"})]
+    ends = [("C", [recs[n]], slots, True) for n in ("l1", "l2")]
+    out = _extend_rows(rows(), {0: ends}, {}, [], recs, frozenset(range(250)), 250)
+    assert [sorted(r.nodes) for r in out] == [["f", "l1", "m1"], ["f", "l2", "m2"]]
+    # with only the first array's end to give, the second array's row stays short
+    out = _extend_rows(rows(), {0: ends[:1]}, {}, [], recs, frozenset(range(250)), 250)
+    assert [sorted(r.nodes) for r in out] == [["f", "l1", "m1"], ["f", "m2"]]
 
 
 def test__extend_rows_adds_a_mostly_new_overlapping_exon():
