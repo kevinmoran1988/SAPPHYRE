@@ -5,7 +5,7 @@ import heapq
 from itertools import product
 from multiprocessing import get_context
 import os
-from os import makedirs, path
+from os import listdir, makedirs, path
 import re
 from shutil import rmtree
 import zlib
@@ -25,7 +25,7 @@ from ..utils.common import (
     PseqStore,
 )
 from ..utils.checkpoint import clear_seal, ensure_available, flat_members, read_member, seal_flat
-from ..utils.bhmm_cache import cache_dir, entry_paths
+from ..utils.bhmm_cache import cache_dir
 from ..utils.packed_coords import decode_coords
 from sapphyre_tools import bio_revcomp, get_overlap
 from ..utils.directional_cluster import determine_direction, node_to_ids
@@ -2913,26 +2913,28 @@ def get_raw_nodes(hit: Hit) -> list[int]:
 
 
 def load_model_lengths(orthoset_root: str, genes, table) -> dict[str, int]:
-    """LENG of each gene's cached bhmm profile, sealed or loose; genes without one are left out."""
+    """LENG of each gene's cached bhmm profile, sealed or loose; genes without one are left out.
+
+    A profile of an older cache version counts too: its layout differs, not its length."""
     folder = cache_dir(orthoset_root)
     if not path.isdir(folder):
         return {}
     members = flat_members(folder)
+    newest: dict[str, tuple[int, str]] = {}
+    for name in listdir(folder) if members is None else members:
+        match = re.fullmatch(r"(.+)\.v(\d+)\.bhmm(?:\.gz)?", name)
+        if match:
+            newest[match[1]] = max(newest.get(match[1], (0, "")), (int(match[2]), name))
     lengths = {}
     for gene in genes:
-        name = path.basename(entry_paths(folder, gene, str(table or 1))[1])
-        data = None
-        for candidate in (name, name.removesuffix(".gz")):
-            if members is not None:
-                if candidate in members:
-                    data = read_member(*members[candidate])[:8192]
-                    break
-            elif path.isfile(path.join(folder, candidate)):
-                with open(path.join(folder, candidate), "rb") as fp:
-                    data = fp.read(8192)
-                break
-        if not data:
+        _, name = newest.get(f"{gene}.ct{table or 1}", (0, None))
+        if name is None:
             continue
+        if members is not None:
+            data = read_member(*members[name])[:8192]
+        else:
+            with open(path.join(folder, name), "rb") as fp:
+                data = fp.read(8192)
         if data[:2] == b"\x1f\x8b":
             data = zlib.decompressobj(wbits=31).decompress(data)
         match = re.search(rb"^LENG\s+(\d+)", data, re.M)
@@ -3111,13 +3113,18 @@ def main(args: Namespace):
         decision_trace_sink = [] if args.debug >= 2 else None
         cluster_summary_sink = [] if args.debug >= 2 else None
         flank_debug_sink = [] if args.debug else None
+        hit_genes = {h.gene for h in all_hits}
+        model_lengths = load_model_lengths(orthoset_root, hit_genes, args.table)
+        if len(model_lengths) < len(hit_genes):
+            print(
+                f"WARNING: no cached profile for {len(hit_genes) - len(model_lengths)} of {len(hit_genes)} genes; "
+                "without its length, a gene's tandem copies are separated less reliably. Rerun from hmmsearch to rebuild them."
+            )
         all_hits = cluster_correct_hits(
             all_hits,
             taxa_id,
             cluster_gap_bp=1500,
-            model_len_by_gene=load_model_lengths(
-                orthoset_root, {h.gene for h in all_hits}, args.table
-            ),
+            model_len_by_gene=model_lengths,
             change_log=global_change_log,
             cluster_meta_by_id=cluster_meta_by_id,
             decision_trace_sink=decision_trace_sink,

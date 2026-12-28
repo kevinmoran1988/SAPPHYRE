@@ -5,6 +5,9 @@ and running it in a clean interpreter under two hash seeds. Regenerate or
 extend by hand; see tests/README.md.
 """
 
+import gzip
+import tarfile
+
 from sapphyre.genomic.reporter import normalize_gene_name
 from sapphyre.genomic.reporter import _csv_format_field
 from sapphyre.genomic.reporter import _csv_format_row
@@ -17,6 +20,8 @@ from sapphyre.genomic.reporter import Hit
 from sapphyre.genomic.reporter import cluster_correct_hits
 from sapphyre.genomic.reporter import flanking_consensus_overrides
 from sapphyre.genomic.reporter import merge_gene_subgroups
+from sapphyre.genomic.reporter import load_model_lengths
+from sapphyre.utils.bhmm_cache import CACHE_VERSION
 
 
 def test_normalize_gene_name():
@@ -203,3 +208,30 @@ def test_flanking_consensus_overrides_ignores_unrelated_neighbours():
     assert flanking_consensus_overrides(loci) == {0: "og_b"}
     # One candidate vote is not enough.
     assert flanking_consensus_overrides(loci[:2] + loci[3:]) == {}
+
+
+def _profile(path, length):
+    path.write_bytes(gzip.compress(f"HMMER3/f\nNAME  x\nLENG  {length}\nALPH  amino\n".encode()))
+
+
+def test_model_length_is_read_from_an_older_cache_version(tmp_path):
+    # searches stored before the cache moved to v2: their lengths were all missed, and the copy ends with them
+    folder = tmp_path / "bhmm"
+    folder.mkdir()
+    _profile(folder / "Alpha.ct1.v1.bhmm.gz", 948)
+    _profile(folder / "Beta.ct1.v1.bhmm.gz", 700)
+    _profile(folder / f"Beta.ct1.v{CACHE_VERSION}.bhmm.gz", 801)
+    _profile(folder / "Delta.ct2.v1.bhmm.gz", 900)
+    (folder / "Alpha.ct1.v1.template.afa.gz").write_bytes(b"")
+    genes = ["Alpha", "Beta", "Delta", "Mu"]
+    assert load_model_lengths(str(tmp_path), genes, 1) == {"Alpha": 948, "Beta": 801}
+
+
+def test_model_length_is_read_from_a_sealed_older_cache(tmp_path):
+    folder = tmp_path / "bhmm"
+    folder.mkdir()
+    _profile(folder / "Alpha.ct1.v1.bhmm.gz", 948)
+    with tarfile.open(folder / ".checkpoint.tar", "w") as tar:
+        tar.add(folder / "Alpha.ct1.v1.bhmm.gz", arcname="./Alpha.ct1.v1.bhmm.gz")
+    (folder / "Alpha.ct1.v1.bhmm.gz").unlink()
+    assert load_model_lengths(str(tmp_path), {"Alpha"}, 1) == {"Alpha": 948}
