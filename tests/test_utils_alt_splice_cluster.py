@@ -351,3 +351,42 @@ def test__link_allowed():
     assert _link_allowed(120_000, 50_000, 0, 120_000, 300_000, [150_000])
     assert not _link_allowed(120_000, 50_000, 0, 120_000, 300_000, [60_000])
     assert not _link_allowed(120_000, 50_000, 0, 120_000, 600_000, [])
+
+
+def _end_case(change, end_at=(9000, 9500), codon="GGA"):
+    """A host whose last two exons (columns 60-140) recur past its end, their DNA changed by ``change``."""
+    from sapphyre.utils import alt_splice_cluster as asc
+    from sapphyre.utils.directional_cluster.core import quick_rec
+
+    def rec(node, lo, hi, g):
+        return quick_rec(f"x|g|t|NODE_{node}|1|1", 1, "-" * lo + "G" * (hi - lo) + "-" * (140 - hi), lo, hi, g, "chr")
+
+    host = [rec("1", 0, 60, 1000), rec("2", 60, 100, 4000), rec("3", 100, 140, 7000)]
+    ends = [rec("4", 60, 100, end_at[0]), rec("5", 100, 140, end_at[1])]
+    dna = {r.node: "".join(change(i) if r in ends else codon for i in range(r.min_data_col, r.max_data_col + 1))
+           for r in host + ends}
+    ctx = {r.node: (list(range(r.min_data_col, r.max_data_col + 1)), dna[r.node], None) for r in host + ends}
+    cand = {"source": "cluster", "recs": ends, "cov": 0.5 * 80 / 140, "strand": "+", "span": (60, 139)}
+    place = asc.HostPlace(0, host, "+", asc.ResidueScale(range(140)))
+    asc.set_read_through_context(ctx, None)
+    try:
+        return asc._is_kept_end(cand, place, host[1:], end_at[0] - 7000, frozenset(range(140)))
+    finally:
+        asc.set_read_through_context(None, None)
+
+
+def test__is_kept_end_takes_an_end_changed_at_silent_sites():
+    assert _end_case(lambda i: "GGC" if i % 8 == 0 else "GGA")
+
+
+def test__is_kept_end_refuses_leftovers_of_a_copy():
+    # protein changes as fast as silent ones, a stop codon, no change at all
+    assert not _end_case(lambda i: "GGC" if i % 16 == 0 else "GCA" if i % 8 == 0 else "GAA" if i % 8 == 4 else "GGA")
+    assert not _end_case(lambda i: "TGA" if i == 90 else "GGC" if i % 8 == 0 else "GGA")
+    assert not _end_case(lambda i: "GGA")
+
+
+def test__is_kept_end_refuses_an_end_farther_or_longer_than_the_host():
+    silent = lambda i: "GGC" if i % 8 == 0 else "GGA"
+    assert not _end_case(silent, end_at=(14000, 14500))
+    assert not _end_case(silent, end_at=(9000, 16000))   # other copies lie inside it

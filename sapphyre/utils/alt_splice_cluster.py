@@ -17,6 +17,7 @@ import bisect
 from collections import defaultdict, namedtuple
 
 from .read_through import read_through
+from .selection import compare_codons, has_stop
 from .directional_cluster import (
     ClusterMember,
     ClusterResult,
@@ -307,6 +308,13 @@ _TERM_MIN_FIT = 0.50
 # Merged coverage floor relative to the host's own coverage.
 _TERM_MIN_HOST_RATIO = 0.70
 _TERM_ARRAY_MIN_COV = 0.50   # merge's --cluster-min-coverage default
+# An alternative end past the last exon of a complete host (_is_kept_end): it matches the host's own end exon for
+# exon, and its DNA has changed mostly at silent sites. The leftover of a neighbouring copy fails one or the other.
+_END_START_TOL, _END_STOP_TOL = 3, 6   # residues its first and last exon may miss the host's edges by
+_END_MIN_CODONS = 25
+_END_MIN_ID = 0.80                     # below it the block is an old copy, not this host's end
+_END_MIN_SILENT = 3                    # fewer silent changes say nothing about selection
+_END_MAX_OMEGA = 0.50
 # Acceptor score a truncated swap's read-through needs (the donor's floor): a looser one finds a split in exon.
 _SWAP_ACCEPTOR_MIN = 4.0
 # Share of a host's other alternatives that must keep an exon for a truncated swap to keep it (constitutive).
@@ -430,6 +438,41 @@ class HostPlace:
             n = sum(len(s.seq_data_coords) for s in grp)
             self.exons.append((grp, n, max(_ANCHOR_SEAM_TOL, int(_ANCHOR_SEAM_FRAC * n))))
         self.iso = None  # (records of the host's alternative rows here, their genomic positions)
+
+
+def _codons(recs, ctx):
+    """{column: codon} of the records' own DNA."""
+    return {col: nt[3 * i:3 * i + 3] for r in recs if r.node in ctx
+            for cols, nt, _ in (ctx[r.node],) for i, col in enumerate(cols)}
+
+
+def _is_kept_end(cand, host, replaced, gap, ref_coords):
+    """True if the candidate, past the last exon of a complete host, is an end the host still uses."""
+    if _READ_THROUGH is None or cand["source"] != "cluster" or cand["cov"] >= _TERM_ARRAY_MIN_COV or not host.gpos:
+        return False
+    # it follows the host closer than the host is long, and is no longer itself: a longer one spans other copies
+    at = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
+    if not at or max(gap, max(at) - min(at)) >= max(host.gpos) - min(host.gpos):
+        return False
+    own = [g for g, _, _ in host.exons if g[0] in replaced]
+    scale = ResidueScale(ref_coords)
+    if len(_exon_groups(cand["recs"], cand["strand"], scale)) != len(own):
+        return False
+    lo, hi = cand["span"]
+    first, last = min(s.min_data_col for s in replaced), max(s.max_data_col for s in replaced)
+    if (scale.gap(min(lo, first) - 1, max(lo, first)) > _END_START_TOL
+            or scale.gap(hi, last + 1) > _END_STOP_TOL):
+        return False
+    ctx = _READ_THROUGH[0]
+    alt = _codons(cand["recs"], ctx)
+    if has_stop(alt):
+        return False
+    n, identity, silent, omega = compare_codons(alt, _codons(replaced, ctx))
+    kept = (n >= _END_MIN_CODONS and identity >= _END_MIN_ID and silent >= _END_MIN_SILENT
+            and omega is not None and omega < _END_MAX_OMEGA)
+    _log("    end past the last exon: %d codons, identity %.2f, %.0f silent changes, omega %s: %s",
+         n, identity, silent, "-" if omega is None else "%.2f" % omega, "kept end" if kept else "refused")
+    return kept
 
 
 def _term_eval(cand, host, host_cov, di, mode, ref_coords, median_ref_length,
@@ -561,11 +604,12 @@ def _term_eval(cand, host, host_cov, di, mode, ref_coords, median_ref_length,
                                   and len(r.seq_data_coords & cand_cols)
                                   >= _TERM_MIN_FIT * min(len(r.seq_data_coords), len(cand_cols))), None)
                 if host_end >= (c_end if c_end is not None else _ref_end_cuts(ref_coords)[1]):
-                    if array_end is None:
+                    if array_end is None and not _is_kept_end(cand, host, replaced, gap, ref_coords):
                         return False, "past the host's last exon (%s, ends col %d)" % (
                             "; ".join(s.node for s in replaced), host_end)
-                    _log("    host[%d] C past its last exon, after its own alternative end %s",
-                         di, array_end.node)
+                    if array_end is not None:
+                        _log("    host[%d] C past its last exon, after its own alternative end %s",
+                             di, array_end.node)
         if strand_walls and _has_wall_between(strand_walls, c_near, k_near):
             return False, "wall between %d and %d" % (c_near, k_near)
         # Another copy of the kept part in the gap (clustered or kicked) claims the candidate.
