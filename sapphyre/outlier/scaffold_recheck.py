@@ -20,6 +20,7 @@ import shutil
 from collections import Counter, defaultdict
 
 import numpy as np
+from sapphyre_tools import profile_exon_bits
 
 from ..utils.blosum62 import BLOSUM62
 from ..utils.checkpoint import FlatFolder
@@ -39,8 +40,6 @@ MAX_TAIL = 40          # codons a hit may run past its donor
 _AA = "ARNDCQEGHILKMFPSTWYV"
 _BG = np.array([.078, .051, .045, .054, .019, .043, .063, .074, .022, .051, .091, .057, .022, .039, .052, .071, .058, .013, .032, .064])
 _BG = _BG / _BG.sum()
-_CODON = {a + b + c: "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"[16 * i + 4 * j + k]
-          for i, a in enumerate("TCAG") for j, b in enumerate("TCAG") for k, c in enumerate("TCAG")}
 
 
 def _blosum_cond():
@@ -50,17 +49,13 @@ def _blosum_cond():
 
 def _profile(refs, start):
     """Log2-odds rows of the reference columns from start on that half the references fill."""
-    cols = [i for i in range(max(0, start), len(refs[0])) if 2 * sum(s[i] != "-" for s in refs) >= len(refs)]
+    start = max(0, start)
+    col = np.array([np.frombuffer(s.encode("latin-1"), np.uint8)[start:] for s in refs])
+    col = col[:, 2 * (col != ord("-")).sum(0) >= len(refs)]
+    counts = np.array([(col == ord(a)).sum(0) for a in _AA], float).T
     q, out = _blosum_cond(), []
-    for i in cols:
-        n = np.zeros(20)
-        for s in refs:
-            k = _AA.find(s[i])
-            if k >= 0:
-                n[k] += 1
+    for n in counts[counts.any(1)]:
         t = n.sum()
-        if not t:
-            continue
         v = n / t
         out.append(np.log2((t * v + 5 * (v @ q)) / (t + 5) / _BG))
     p = np.array(out) if out else np.zeros((0, 20))
@@ -69,34 +64,11 @@ def _profile(refs, start):
 
 def own_scaffold_bits(window, prof):
     """Best profile score of one exon, or of two colinear exons less 3 bits, each starting at a scored acceptor."""
-    n_col = len(prof)
-    if n_col < 10 or len(window) < 60:
+    if len(prof) < 10 or len(window) < 60:
         return 0.0
-    hits = []
-    pad = np.vstack([prof, np.full((130, 22), -50.0)])
-    acc = [g + 1 for g in range(20, len(window) - 30)
-           if window[g - 1:g + 1] == "AG" and acceptor_score(window[max(0, g - 24):g + 8], min(g, 24)) >= ACCEPTOR_MIN]
-    idx = {c: i for i, c in enumerate(_AA)}
-    idx["*"] = 20
-    k = np.arange(n_col - 9)
-    for a in acc:
-        for fr in range(3):
-            p = np.array([idx.get(_CODON.get(window[i:i + 3], "X"), 21)
-                          for i in range(a + fr, min(len(window) - 2, a + fr + 330), 3)])
-            if len(p) < 12:
-                continue
-            j = np.arange(len(p))
-            cs = np.cumsum(pad[k[:, None] + j[None, :], p[None, :]], axis=1)
-            e = cs.argmax(1)
-            s = cs[k, e]
-            for kk in np.nonzero(s > 6)[0]:
-                hits.append((float(s[kk]), int(kk), int(kk + e[kk]), a, a + fr + 3 * (int(e[kk]) + 1)))
-    if not hits:
-        return 0.0
-    hits.sort(reverse=True)
-    top = hits[:60]
-    two = max((x[0] + y[0] for x in top for y in top if y[1] >= x[2] - 3 and y[3] >= x[4] + 30), default=0.0)
-    return max(top[0][0], two - 3.0)
+    acc = [m.end() for m in re.finditer("AG", window) if 20 < m.end() < len(window) - 29
+           and acceptor_score(window[max(0, m.end() - 25):m.end() + 7], min(m.end() - 1, 24)) >= ACCEPTOR_MIN]
+    return profile_exon_bits(window, acc, np.ascontiguousarray(prof, np.float64).tobytes())
 
 
 def _phase_matched(a, b, genome):
