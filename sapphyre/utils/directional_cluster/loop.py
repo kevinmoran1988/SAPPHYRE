@@ -40,6 +40,8 @@ _SPIKE_GAP_FRACTION = 0.25
 # frontier's end to count as jumped-ahead. Longer than one exon (a tenth of the
 # protein), so a gene that only misses a short exon keeps the exon after it.
 _SPIKE_MIN_FRONTIER_GAP_FRACTION = 0.2
+# ... but never more than a typical exon: a tenth of a 2,000-residue protein is several.
+_SPIKE_MIN_FRONTIER_GAP_CAP = 60
 # Stray skip-in-place: a single out-of-order record behind the frontier,
 # fully contained and tiny, is held aside instead of breaking the cluster.
 _STRAY_MIN_OVERLAP = 0.95
@@ -286,7 +288,8 @@ class StrandWalk(WalkState):
                     spike_next, idx + 1, self.strand_ids, current_rec,
                     self.max_id_distance)
                 and self.scale.gap(current_rec.max_data_col, rec.min_data_col)
-                > self.max_gap * _SPIKE_MIN_FRONTIER_GAP_FRACTION):
+                > min(self.max_gap * _SPIKE_MIN_FRONTIER_GAP_FRACTION,
+                      _SPIKE_MIN_FRONTIER_GAP_CAP)):
             self.held_seeds.append(rec)
             _dbg("  => SKIP spike %s (jumped ahead; next %s continues "
                  "frontier MSA %d-%d, not it; held as seed)",
@@ -663,13 +666,28 @@ class StrandWalk(WalkState):
             # ...and only if next does NOT continue rec itself. If next
             # tiles onto rec, rec is the seed of a new copy that next
             # completes -- not a stray (mirrors the Path D lookahead).
-            next_extends_rec = self._continues(next_rec, rec)
+            next_extends_rec = (self._continues(next_rec, rec)
+                                and not self._joins_first(next_rec, current_rec, rec))
             if next_accepted and not next_extends_rec:
                 _dbg("  => PSEUDOGENIC-FRAGMENT %s (Path B stray: next %s "
                      "extends cluster)",
                      rec_name, _bare(next_rec.node))
                 return True
         return False
+
+    def _joins_first(self, nxt, frontier, rec):
+        """True if nxt is the cluster's next exon although it could also follow rec, a fragment lying between them.
+
+        The cluster has to be a gene under way (two exons, or rec no longer than a short exon): after a
+        single module, rec can be a decayed module that shares nxt. A rec at the cluster's own start is a new copy."""
+        def missing(a):
+            return self.scale.gap(min(a.max_data_col, nxt.max_data_col), max(a.min_data_col, nxt.min_data_col))
+        if self.current_direction == "reverse":
+            return False
+        under_way = sum(m.role == "extending" for m in self.members_meta) >= 2
+        return ((under_way or len(rec.seq_data_coords) <= _SHORT_SPIKE_COLS)
+                and self.scale.gap(min(self.cluster_coords), rec.min_data_col) > _SHORT_SPIKE_COLS
+                and missing(rec) - max(0, missing(frontier)) > _SHORT_SPIKE_COLS)
 
     def _path_b_behind_frontier(self, c):
         """A record behind the frontier that adds nothing: the next copy's first exon, or a stray to hold."""
@@ -1182,7 +1200,10 @@ class StrandWalk(WalkState):
         def _jumped_ahead(dropped, r_direction):
             if not self.cluster_coords or not dropped.seq_data_coords or not rec.seq_data_coords:
                 return False
-            if len(dropped.seq_data_coords) >= len(rec.seq_data_coords):
+            # a misplaced hit can hold as many insert columns as an exon, so it also counts as the
+            # smaller one with at most half the conserved columns
+            if (len(dropped.seq_data_coords) >= len(rec.seq_data_coords)
+                    and 2 * len(dropped.seq_data_coords & self.ref_coords) > len(rec.seq_data_coords & self.ref_coords)):
                 return False
             if (dropped.genomic_start is None or rec.genomic_start is None
                     or dropped.parent != rec.parent

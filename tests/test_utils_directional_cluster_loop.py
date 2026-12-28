@@ -334,3 +334,37 @@ def test_ordered_base_takes_both_exons_from_one_copy():
     # a pick already in order is left alone
     base = [[x1], [y2]]
     assert _ordered_base(slots, base, "-") is base
+
+
+def _wide_walk(recs, width=400, max_gap=200, conserved=None, **kw):
+    res, _, _ = _cluster_ids_pass1("g", recs, max_gap, width, conserved or set(range(width)), width, **kw)
+    return [{n.replace("NODE_", "") for n in cr.node_set} for cr in res]
+
+
+def test_fragment_inside_a_gene_does_not_take_its_last_exon():
+    # GCA_964205235.1 Bitter shape: the last exon could follow the fragment too, but is the gene's next one
+    recs = [_walk_rec("1", 0, 116, 1000, 400), _walk_rec("2", 128, 203, 6000, 400), _walk_rec("3", 204, 304, 6400, 400),
+            _walk_rec("4", 105, 161, 7000, 400), _walk_rec("5", 355, 376, 11000, 400)]
+    assert any({"1", "2", "3", "5"} <= s and "4" not in s for s in _wide_walk(recs))
+
+
+def test_decayed_module_after_a_single_module_keeps_the_shared_exon():
+    # GCA_963243735.1 Bitter shape: one module is not a gene under way, so the piece after it is not a stray
+    recs = [_walk_rec("1", 0, 262, 1000, 400), _walk_rec("2", 77, 171, 4000, 400), _walk_rec("3", 274, 373, 7000, 400)]
+    assert any({"2", "3"} <= s for s in _wide_walk(recs))
+
+
+def test_spike_in_a_long_protein_is_judged_by_exon_size():
+    # GCA_964034955.1 Dscam1 shape: a 110-column jump is under a tenth of the protein but longer than an exon
+    w = 2000
+    recs = [_walk_rec("1", 0, 99, 1000, w), _walk_rec("2", 100, 199, 2000, w), _walk_rec("3", 200, 299, 3000, w),
+            _walk_rec("4", 410, 529, 3500, w), _walk_rec("5", 290, 389, 4000, w), _walk_rec("6", 390, 489, 5000, w)]
+    assert any({"1", "2", "3", "5", "6"} <= s for s in _wide_walk(recs, w, 1000))
+
+
+def test_misplaced_hit_made_of_insert_columns_gives_way_to_the_exon_it_jumped():
+    # 120 columns, 20 of them conserved, 55 columns too far on; the exon that belongs there has 55 conserved ones
+    recs = [_walk_rec("1", 0, 99, 1000, 700), _walk_rec("2", 100, 199, 2000, 700), _walk_rec("3", 200, 299, 3000, 700),
+            _walk_rec("4", 355, 474, 3500, 700), _walk_rec("5", 300, 354, 4000, 700)]
+    conserved = set(range(700)) - set(range(375, 475))
+    assert any({"1", "2", "3", "5"} <= s and "4" not in s for s in _wide_walk(recs, 700, 350, conserved, jump_rewind=True))
