@@ -73,8 +73,8 @@ EXONS_HEADER = "# gene cluster_index exon record start end strand first_residue 
 
 
 def _min_aa(src):
-    """Residues a recovered exon needs: a lead exon (exon 1 from splice signals) may be one codon."""
-    return 1 if src == "lead" else MIN_AA
+    """Residues a recovered exon needs: a lead or trail exon (the gene's first or last, from splice signals) may be one codon."""
+    return 1 if src in ("lead", "trail") else MIN_AA
 
 
 def _is_recovered_token(token):

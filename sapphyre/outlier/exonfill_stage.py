@@ -101,12 +101,12 @@ def _read_msa(path):
 
 
 def _write_refs(genes, dest):
-    """gene <tab> protein of each reference that kept its own start: exonfill picks a missing first exon by them."""
+    """gene <tab> protein of each reference: exonfill picks a missing first or last exon by them."""
     with open(dest, "w") as f:
         for gene, rows in genes:
             for s in rows:
                 p = s.replace("-", "").replace(".", "").rstrip("*").upper()
-                if p.startswith("M"):
+                if p:
                     f.write(f"{gene}\t{p}\n")
 
 

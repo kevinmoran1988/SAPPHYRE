@@ -88,7 +88,7 @@ def test_a_row_ending_at_its_own_stop_is_measured_to_its_end(tmp_path, monkeypat
     assert _tagged_chains(str(tmp_path), {"NC_1": "A" * 200}, str(tmp_path), 1) == set()
 
 
-def test_only_references_with_their_own_start_are_handed_over(tmp_path):
+def test_references_are_handed_over_without_gaps(tmp_path):
     dest = tmp_path / "refs"
     exonfill_stage._write_refs([("g1", ["--MKL-V*", "..KLVW", "mst-"]), ("g2", ["-KLV"])], str(dest))
-    assert dest.read_text() == "g1\tMKLV\ng1\tMST\n"
+    assert dest.read_text() == "g1\tMKLV\ng1\tKLVW\ng1\tMST\ng2\tKLV\n"
