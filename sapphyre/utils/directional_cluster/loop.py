@@ -6,6 +6,8 @@ ends the cluster and starts the next one on it. The cluster itself, and undoing 
 ``walk_state.WalkState``.
 """
 
+from bisect import bisect_left, bisect_right
+
 from .core import (
     _FRAGMENT_SUBSET_THRESHOLD,
     _dbg, debug_enabled, get_min_distance, _bare,
@@ -46,6 +48,22 @@ _STRAY_SIZE_FRACTION = 0.10
 # Intron-split tiling-fragment rescue: min cluster overlap for a partial
 # module half to be treated as an in-array tile rather than a break.
 _TILING_MIN_OVERLAP = 0.90
+# A record is the exon before it again, not the next exon with a seam, when they share half the shorter one's
+# columns and half of their residue pairs do not run forward (a third, when they share most of the longer one too).
+# Neighboring exons whose hits read into the intron share as many columns, but run forward.
+_REPEAT_MIN_SHARED = 0.50
+_REPEAT_MIN_BACKWARD = 0.50
+_REPEAT_MUTUAL_SHARED = 0.65
+_REPEAT_MUTUAL_BACKWARD = 0.35
+# conserved columns a last exon may stop short of the end of the protein
+_LAST_EXON_SLACK = 20
+
+
+def _backward_share(first, second):
+    """Share of residue pairs in which second's column does not lie past first's (a tie counts half)."""
+    cols = sorted(first)
+    back = sum(len(cols) - (bisect_left(cols, c) + bisect_right(cols, c)) / 2 for c in second)
+    return back / (len(first) * len(second))
 
 
 class StrandWalk(WalkState):
@@ -354,10 +372,58 @@ class StrandWalk(WalkState):
                  else "restarts at the cluster origin")
             self.break_and_seed(rec)
             return
+        if self._repeats_frontier(c):
+            return
         _dbg("  => PATH C accept %s (advances frontier past %d)",
              rec_name, cluster_max)
         self.accept(rec, role="extending", direction=direction)
         return
+
+    def _repeats_frontier(self, c):
+        """The exon before rec, met again: its alternative when the gene goes on past both or ends with both,
+        else the start of the next copy. One transcript never holds both."""
+        rec, current_rec = c.rec, c.frontier
+        rc, fc = rec.seq_data_coords, current_rec.seq_data_coords
+        small = min(len(rc), len(fc))
+        shared = len(rc & fc)
+        if not small or shared < _REPEAT_MIN_SHARED * small:
+            return False
+        mutual = shared >= _REPEAT_MUTUAL_SHARED * max(len(rc), len(fc))
+        if _backward_share(fc, rc) < (_REPEAT_MUTUAL_BACKWARD if mutual else _REPEAT_MIN_BACKWARD):
+            return False
+        if self._read_through_accept(rec, c.direction) or self._inside_run_accept(rec, current_rec, c.direction):
+            return True
+        if self._alternative_of_frontier(c):
+            self.accept(rec, role="module", direction=self.current_direction)
+            new_member = self.members_meta[-1]
+            if new_member.module_slot is None:
+                _assign_module_slot(new_member, [current_rec], self.members_meta)
+            _dbg("  => REPEAT %s of %s: alternative -> slot %s", _bare(rec.node), _bare(current_rec.node),
+                 new_member.module_slot)
+            return True
+        _dbg("  => REPEAT %s of %s: next copy", _bare(rec.node), _bare(current_rec.node))
+        self.break_and_seed(rec)
+        return True
+
+    def _alternative_of_frontier(self, c):
+        """rec and the frontier are of like size, short of a whole gene, with an exon before both;
+        and either no later record goes past them (alternative last exons) or the next one extends each."""
+        rec, current_rec, nxt = c.rec, c.frontier, c.next
+        la, lb = len(rec.seq_data_coords), len(current_rec.seq_data_coords)
+        if min(la, lb) < 0.5 * max(la, lb) or (
+                self.median_ref_length is not None and max(la, lb) >= self.median_ref_length * _SUB_GENE_FRACTION):
+            return False
+        first = min(rec.min_data_col, current_rec.min_data_col)
+        if not any(m is not current_rec and m.seq_data_coords and m.min_data_col < first for m in c.members):
+            return False
+        if (_nothing_past_frontier(rec, c.idx, self.strand_ids, self.cluster_coords, self.max_id_distance)
+                or self.scale.gap(min(rec.max_data_col, current_rec.max_data_col), self.scale.cols[-1] + 1)
+                <= _LAST_EXON_SLACK):
+            return True
+        if nxt is None or nxt.parent != rec.parent or nxt.strand != rec.strand:
+            return False
+        ext, ov, _, _ = self._classify(nxt, current_rec)
+        return ext and not ov and self._continues(nxt, rec, self.current_direction or "forward")
 
     def _path_b(self, c):
         """Overlaps without extending: a module, a fragment, a stray or another copy."""

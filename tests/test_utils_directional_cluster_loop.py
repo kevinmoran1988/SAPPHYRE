@@ -288,3 +288,31 @@ def test_wall_bridged_with_a_small_overlap():
     # re-covers 3 columns: still the next exon
     res = _walled([_walk_rec(100, 0, 149, 1000), _walk_rec(160, 147, 299, 9000)], [5000])
     assert any({"NODE_100", "NODE_160"} <= cr.node_set for cr in res)
+
+
+def _repeat_rows(recs, width=300):
+    res, _, _ = _cluster_ids_pass1("g", recs, 200, 150, set(range(width)), width)
+    return sorted(sorted(n.replace("NODE_", "") for n in row.nodes) for c in res for row in c.isoform_rows)
+
+
+def test_a_second_last_exon_is_an_alternative_not_the_next_exon():
+    # GCA_059804115.1 Bitter shape: two last exons match one part of the protein, the second reaching a little further
+    first = _walk_rec("1", 0, 200, 1000)
+    a = _sparse_rec("2", set(range(230, 240)) | set(range(250, 280)), 5000)
+    b = _sparse_rec("3", set(range(205, 218)) | set(range(240, 288)), 9000)
+    assert _repeat_rows([first, a, b]) == [["1", "2"], ["1", "3"]]
+
+
+def test_a_neighbor_whose_hit_reads_into_the_intron_stays_the_next_exon():
+    # over half of the short last exon is shared, but it runs forward
+    first = _walk_rec("1", 0, 100, 1000)
+    a = _walk_rec("2", 100, 250, 5000)
+    b = _walk_rec("3", 232, 262, 9000)
+    assert _repeat_rows([first, a, b]) == [["1", "2", "3"]]
+
+
+def test__backward_share():
+    from sapphyre.utils.directional_cluster.loop import _backward_share
+    assert _backward_share({1, 2}, {3, 4}) == 0
+    assert _backward_share({3, 4}, {1, 2}) == 1
+    assert _backward_share({1, 2}, {1, 2}) == 0.5
