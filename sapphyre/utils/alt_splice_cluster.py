@@ -778,11 +778,25 @@ def _chain_anchors(ci, links, anchors):
     return out
 
 
+def _breaks_order(recs, others):
+    """True when a record of recs lies before one of others in the alignment but after it along the gene, or the reverse."""
+    for r in recs:
+        for o in others:
+            if r.genomic_start is None or o.genomic_start is None or (r.parent, r.strand) != (o.parent, o.strand):
+                continue
+            before = r.min_data_col < o.min_data_col and r.max_data_col < o.max_data_col
+            after = r.min_data_col > o.min_data_col and r.max_data_col > o.max_data_col
+            step = (o.genomic_start - r.genomic_start) * (-1 if r.strand == "-" else 1)
+            if (before and step < 0) or (after and step > 0):
+                return True
+    return False
+
+
 def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
                     median_ref_length, max_id_distance, gene,
-                    wall_positions=None, force_swap=frozenset()):
+                    wall_positions=None, force_swap=frozenset(), refused=frozenset()):
     """Attach alternative starts (mode N) and ends (mode C) to host copies.
-    Returns (alt_results, alt_isoforms, merged_indices, merged_to_host, merged_anchor_exons). force_swap: (host, mode, exon) truncated swaps no longer kept (see the end)."""
+    Returns (alt_results, alt_isoforms, merged_indices, merged_to_host, merged_anchor_exons). force_swap: (host, mode, exon) truncated swaps no longer kept; refused: (candidate, host) joins not made (see the end)."""
     alt_results = []
     alt_isoforms = []
     merged_indices = set()
@@ -881,6 +895,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     host_iso_count = _seed_iso_counts(
         iso for cr in cluster_results for iso in cr.isoform_rows)
     accepted = []  # (host, mode, kept, replaced, kept against a truncated swap)
+    joined = []  # (candidate, host, candidate records)
     # (contig, strand) -> HostPlace of its records there, for hosts with 2+ there, in host order; chains don't change here
     host_slots = {}
     for di in hosts:
@@ -897,7 +912,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
         waiting = []
         for cand in pending:
             strand, parent = cand["strand"], cand["parent"]
-            label = "+".join(sorted(cand["nodes"]))
+            label = cand_key = "+".join(sorted(cand["nodes"]))
             if cand["source"] == "kicked":
                 label += " (kicked)"
             _log("  EVAL %s (source=%s, cluster=%s, strand=%s, cols=%d, cov=%.3f)",
@@ -911,7 +926,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
             cg = [r.genomic_start for r in cand["recs"] if r.genomic_start is not None]
             for host in host_slots.get((parent, strand), ()):
                 di = host.di
-                if di == cand["cluster_idx"]:
+                if di == cand["cluster_idx"] or (cand_key, di) in refused:
                     continue
                 fr = frontier.get((di, strand))
                 if fr is None:
@@ -995,6 +1010,7 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
 
             _, di, mode, comb, kept, replaced, sk = best
             accepted.append((di, mode, {s.node for s in kept}, {s.node for s in replaced}, sk))
+            joined.append((cand_key, di, cand["recs"]))
             frontier[(di, strand)].update(cand["ids"])
             lo, hi = frontier_lim[(di, strand)]
             frontier_lim[(di, strand)] = (min(lo, c_lo), max(hi, c_hi))
@@ -1098,8 +1114,19 @@ def _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords,
     if force - force_swap:
         _log("[%s] PASS2T again: module exons kept against a truncated swap: %s", gene,
              "; ".join("host[%d] %s %s" % f for f in sorted(force - force_swap)))
+    # A host that is absorbed itself takes its alternatives along, and they gain the exons it was joined to: a join
+    # was only judged against the host's own exons, so one that lies past the new ones is not that gene's.
+    crossing = set()
+    for cand_key, di, recs in joined:
+        gained = [_resolve_node(node_to_rec, n) for n in _chain_anchors(di, merged_to_host, merged_anchor_exons)]
+        if _breaks_order(recs, [r for r in gained if r is not None]):
+            crossing.add((cand_key, di))
+    if crossing:
+        _log("[%s] PASS2T again: out of order with the exons its host gained: %s", gene,
+             "; ".join("%s on host[%d]" % c for c in sorted(crossing)))
+    if force - force_swap or crossing:
         return _pass2_terminal(cluster_results, p1_kicks, node_to_rec, ref_coords, median_ref_length,
-                               max_id_distance, gene, wall_positions, force_swap | force)
+                               max_id_distance, gene, wall_positions, force_swap | force, refused | crossing)
     return (alt_results, alt_isoforms, merged_indices,
             merged_to_host, merged_anchor_exons, host_ext, merged_mode)
 

@@ -145,6 +145,22 @@ def test__chain_anchors():
     assert _chain_anchors(0, {0: 1, 1: 0}, {0: {"b"}, 1: {"a"}}) == {"a", "b"}
 
 
+def test__breaks_order():
+    from sapphyre.utils.alt_splice_cluster import _breaks_order
+    rec = lambda lo, hi, g, st="-": type("R", (), {"min_data_col": lo, "max_data_col": hi, "genomic_start": g,
+                                                   "strand": st, "parent": "c"})()
+    # Bitter 344_4: an exon 215 kb past the last exons of the gene its host was absorbed into (minus strand)
+    last = [rec(2726, 2819, 12961038), rec(2760, 2932, 12957819)]
+    assert _breaks_order([rec(879, 2512, 12742173)], last)
+    assert not _breaks_order([rec(1204, 2497, 12968700)], last)
+    # the reverse: an end that lies before the exons gained at the start
+    assert _breaks_order([rec(900, 1200, 500, "+")], [rec(0, 300, 900, "+")])
+    assert not _breaks_order([rec(900, 1200, 900, "+")], [rec(0, 300, 500, "+")])
+    # one exon inside the other's columns, or on another strand, says nothing
+    assert not _breaks_order([rec(100, 200, 900, "+")], [rec(0, 300, 500, "+")])
+    assert not _breaks_order([rec(879, 2512, 100, "+")], last)
+
+
 def test__reparent_alt_isoforms_keeps_the_alternative_s_end():
     from sapphyre.utils.alt_splice_cluster import _reparent_alt_isoforms, _retype_extended
     from sapphyre.utils.directional_cluster.core import IsoformRow
