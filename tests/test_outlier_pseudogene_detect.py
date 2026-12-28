@@ -250,3 +250,28 @@ def test_frame_note_is_empty_for_a_row_that_reads_in_frame():
     from sapphyre.outlier.pseudogene_detect import frame_note
     g = _Genome("ATGAAACCC" + "N" * 10 + "GGGTTTTAA")
     assert frame_note([("s", "+", 1, 9), ("s", "+", 20, 28)], [], g) == ""
+
+
+from sapphyre.outlier.pseudogene_detect import detect_contained_isoforms
+
+
+def _held(idx, pairs, kind="IMX", family="g"):
+    return _row(idx, kind, (), 1.0)._replace(cluster_id=f"{family}_{idx}", family=family, seq_pairs=frozenset(enumerate(pairs)))
+
+
+def test_contained_rows_point_to_the_largest_holder():
+    rows = [_held("0_1", "MKV"), _held("0", "MKVLA", "BASE"), _held("0_2", "MKVL"), _held("0_3", "MKVQ"),
+            _held("0_4", "MKVLA"), _held("0_5", "MKVLAG"), _held("0_6", ""), _held("1", "MK", "BASE"), _held("0", "MK", "BASE", "h")]
+    # 0_5 holds all but 0_3; another cluster or family never counts, nor does an empty row
+    assert detect_contained_isoforms(rows) == {"g_0_1": "0_5", "g_0": "0_5", "g_0_2": "0_5", "g_0_4": "0_5"}
+
+
+def test_of_equal_rows_the_base_or_lowest_suffix_stays():
+    rows = [_held("0_2", "MKV"), _held("0_1", "MKV"), _held("0", "MKV", "BASE")]
+    # each points to the first row in order that outranks it
+    assert detect_contained_isoforms(rows) == {"g_0_2": "0_1", "g_0_1": "0"}
+
+
+def test_holders_of_equal_size_give_the_first_in_row_order():
+    rows = [_held("0", "MKVA", "BASE"), _held("0_2", "MKVG"), _held("0_1", "MKV")]
+    assert detect_contained_isoforms(rows) == {"g_0_1": "0"}

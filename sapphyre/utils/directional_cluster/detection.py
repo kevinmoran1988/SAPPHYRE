@@ -81,32 +81,72 @@ def _effective_edges(rec, cluster_members, ref_columns, exclude=None):
     return eff_s, eff_e
 
 
-def _monotone_with_cluster(cand, partner, cluster_members, module_rec_ids=None):
-    """cand's gpos must stay monotone (genomic<->MSA) against the
-    constitutive members lying entirely before/after it in MSA. Module
-    members are excluded: cassette alternatives in a tandem array are
-    genomically ordered independently of MSA, so comparing against them
-    is invalid. A fragment from a separate genomic copy still fails here,
-    because it is out of order against the constitutive backbone."""
-    if (not cluster_members or cand.genomic_start is None
-            or not cand.seq_data_coords):
-        return True
-    module_rec_ids = module_rec_ids or frozenset()
-    minus = cand.strand == "-"
-    for m in cluster_members:
-        if (m is cand or m is partner or m.genomic_start is None
-                or not m.seq_data_coords or id(m) in module_rec_ids):
-            continue
-        if cand.max_data_col < m.min_data_col:
-            cand_first = True
-        elif m.max_data_col < cand.min_data_col:
-            cand_first = False
-        else:
-            continue
-        gt = cand.genomic_start > m.genomic_start
-        if (gt == cand_first) != minus:
+class _GenomicOrder:
+    """Genomic<->MSA order against the constitutive members of a cluster.
+
+    A record's gpos must stay monotone with the constitutive members lying entirely
+    before/after it in MSA. Module members are excluded: cassette alternatives in a
+    tandem array are genomically ordered independently of MSA, so comparing against
+    them is invalid. A fragment from a separate genomic copy still fails here, because
+    it is out of order against the constitutive backbone.
+
+    The members are sorted once per direction, with the two most extreme genomic starts
+    up to each position (two, so that a pair's partner can be left out)."""
+
+    __slots__ = ("_members", "_module_ids", "_after", "_before")
+
+    def __init__(self, cluster_members, module_rec_ids=None):
+        self._members = cluster_members or ()
+        self._module_ids = module_rec_ids or frozenset()
+        self._after = self._before = None
+
+    def _build(self):
+        recs = [m for m in self._members
+                if m.genomic_start is not None and m.seq_data_coords and id(m) not in self._module_ids]
+        self._before = _extremes((m.max_data_col, m) for m in recs)
+        self._after = _extremes((-m.min_data_col, m) for m in recs)
+
+    def holds(self, cand, partner):
+        """True if cand is in order with every constitutive member but partner."""
+        if not self._members or cand.genomic_start is None or not cand.seq_data_coords:
+            return True
+        if self._before is None:
+            self._build()
+        g = cand.genomic_start
+        minus = cand.strand == "-"
+        # members ending before cand lie below it on the genome (above it on the minus strand), members after it the other way
+        low, high = _extreme_starts(self._before, cand.min_data_col, partner)
+        if low is not None and (low < g if minus else high >= g):
             return False
-    return True
+        low, high = _extreme_starts(self._after, -cand.max_data_col, partner)
+        return low is None or not (high >= g if minus else low < g)
+
+
+def _extremes(keyed):
+    """Sorted keys, and per position the two lowest and two highest (genomic start, record) up to it."""
+    keys, table = [], []
+    low, high = (), ()
+    for key, m in sorted(keyed, key=lambda x: x[0]):
+        entry = (m.genomic_start, m)
+        low = tuple(sorted((*low, entry), key=lambda x: x[0])[:2])
+        high = tuple(sorted((*high, entry), key=lambda x: -x[0])[:2])
+        keys.append(key)
+        table.append((low, high))
+    return keys, table
+
+
+def _extreme_starts(extremes, key, partner):
+    """(lowest, highest) genomic start of the members with a smaller key, partner left out; (None, None) if there are none."""
+    keys, table = extremes
+    n = bisect_left(keys, key)
+    if not n:
+        return None, None
+    low, high = table[n - 1]
+    low = low[0] if low[0][1] is not partner else low[1] if len(low) > 1 else None
+    if low is None:
+        return None, None
+    high = high[0] if high[0][1] is not partner else high[1]
+    return low[0], high[0]
 
 
 def _retained_intron(container, rec, members=(), slot_of=None, ref_columns=None):
@@ -186,11 +226,12 @@ def _partner_tiled(small, big, members, rec_a, rec_b):
 def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                       cluster_members=None,
                       in_established_slot=False, ref_columns=None,
-                      module_rec_ids=None):
+                      module_rec_ids=None, order=None):
     """Module-pair geometry plus upstream cluster member context.
 
     ``in_established_slot`` relaxes size-driven gates when the
-    candidate would join a module slot that already exists.
+    candidate would join a module slot that already exists. ``order`` is
+    the members' _GenomicOrder, shared by the pairs of one record.
     """
     if rec_a.genomic_start is None or rec_b.genomic_start is None:
         return False
@@ -211,11 +252,16 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
     if sub_gene_cap is not None and (len_a >= sub_gene_cap or len_b >= sub_gene_cap):
         return False
 
+    msa_lo = max(rec_a.start, rec_b.start)
+    msa_hi = min(rec_a.end, rec_b.end)
+    if msa_hi <= msa_lo:
+        return False
+
     # An alternative must sit at the slot's genomic locality: monotone
     # (genomic<->MSA) with the constitutive members. A fragment from a
     # separate copy aligns onto the columns but is genomically out of order.
-    if (not _monotone_with_cluster(rec_a, rec_b, cluster_members, module_rec_ids)
-            or not _monotone_with_cluster(rec_b, rec_a, cluster_members, module_rec_ids)):
+    order = order or _GenomicOrder(cluster_members, module_rec_ids)
+    if not (order.holds(rec_a, rec_b) and order.holds(rec_b, rec_a)):
         return False
 
     # Forward containment (rec_a's data ⊆ rec_b's data) is admitted
@@ -227,10 +273,6 @@ def _is_module_pair(rec_a, rec_b, median_ref_length=None,
                 and not _edge_touches(rec_a, rec_b)):
             return False
 
-    msa_lo = max(rec_a.start, rec_b.start)
-    msa_hi = min(rec_a.end, rec_b.end)
-    if msa_hi <= msa_lo:
-        return False
     shares_edge = (
         abs(rec_a.start - rec_b.start) <= _CONTAINMENT_EDGE_TOL
         or abs(rec_a.end - rec_b.end) <= _CONTAINMENT_EDGE_TOL
@@ -315,11 +357,12 @@ def _is_module_of_any(rec, cluster_members, median_ref_length=None,
     """Return True if rec is a module of any member in cluster_members."""
     # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
+    order = _GenomicOrder(cluster_members, established_recs)
     return any(
         _is_module_pair(rec, m, median_ref_length, cluster_members,
                           in_established_slot=id(m) in established_recs,
                           ref_columns=ref_columns,
-                          module_rec_ids=established_recs)
+                          module_rec_ids=established_recs, order=order)
         for m in cluster_members
     )
 
@@ -329,12 +372,13 @@ def _module_partners(rec, cluster_members, median_ref_length=None,
     """Return the subset of cluster_members that module-pair with rec."""
     # Relax gates only vs members already in a slot (per-partner).
     established_recs = established_recs or frozenset()
+    order = _GenomicOrder(cluster_members, established_recs)
     return [
         m for m in cluster_members
         if _is_module_pair(rec, m, median_ref_length, cluster_members,
                              in_established_slot=id(m) in established_recs,
                              ref_columns=ref_columns,
-                             module_rec_ids=established_recs)
+                             module_rec_ids=established_recs, order=order)
     ]
 
 
@@ -351,13 +395,14 @@ def _log_decisive_rescue(rec, cluster_members, median_ref_length,
     if _is_module_of_any(rec, cluster_members, median_ref_length,
                          established_recs=established_recs, ref_columns=None):
         return
+    order = _GenomicOrder(cluster_members)
     for m in cluster_members:
         est = id(m) in established_recs
         if not _is_module_pair(rec, m, median_ref_length, cluster_members,
-                               in_established_slot=est, ref_columns=ref_columns):
+                               in_established_slot=est, ref_columns=ref_columns, order=order):
             continue
         if _is_module_pair(rec, m, median_ref_length, cluster_members,
-                           in_established_slot=est, ref_columns=None):
+                           in_established_slot=est, ref_columns=None, order=order):
             continue  # this partner matched on raw edges, not the rescue
         ea_s, ea_e = _effective_edges(rec, cluster_members, ref_columns, exclude=m)
         eb_s, eb_e = _effective_edges(m, cluster_members, ref_columns, exclude=rec)

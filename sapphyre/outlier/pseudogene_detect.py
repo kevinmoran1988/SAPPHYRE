@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import io
+import itertools
 from collections import Counter, defaultdict
 from isal import igzip as isal_gzip
 import os
@@ -78,7 +79,8 @@ class NodeInfo(NamedTuple):
     end: int
     strand: str
     covered_cols: frozenset
-    aa_seq: str
+    # (col, residue) per covered column, as col * 256 + residue: plain numbers, as there are millions of them
+    seq_pairs: frozenset
 
 
 class ClusterInfo(NamedTuple):
@@ -289,12 +291,7 @@ def analyze_cluster(
     gff_end = max(n.end for n in nodes)
 
     # (col, residue) pairs across the isoform, for containment detection.
-    # aa_seq is ungapped in ascending-column order, so zip with sorted cols.
-    seq_pairs = frozenset(
-        (col, res)
-        for n in nodes
-        for col, res in zip(sorted(n.covered_cols), n.aa_seq)
-    )
+    seq_pairs = frozenset().union(*(n.seq_pairs for n in nodes))
 
     return PseudoResult(
         cluster_id=cluster_id,
@@ -528,19 +525,20 @@ def detect_contained_isoforms(results: List[PseudoResult]) -> Dict[str, str]:
 
     contained: Dict[str, str] = {}
     for grp in groups.values():
-        members = [r for r in grp if r.seq_pairs]
-        for b in members:
-            best = None
-            for a in members:
-                if a is b or not (b.seq_pairs <= a.seq_pairs):
-                    continue
+        # rows with the same pairs are compared once, against the other sets
+        same: Dict[frozenset, List[PseudoResult]] = {}
+        for r in grp:
+            if r.seq_pairs:
+                same.setdefault(r.seq_pairs, []).append(r)
+        # largest first, so the first container found is the largest
+        sets = sorted(same, key=len, reverse=True)
+        for pairs, rows in same.items():
+            holder = next((s for s in itertools.takewhile(lambda s: len(s) > len(pairs), sets) if pairs <= s), None)
+            for b in rows:
                 # Exact duplicate: flag only the lower-ranked copy, once.
-                if len(a.seq_pairs) == len(b.seq_pairs) and rep_key(a) >= rep_key(b):
-                    continue
-                if best is None or len(a.seq_pairs) > len(best.seq_pairs):
-                    best = a
-            if best is not None:
-                contained[b.cluster_id] = best.cluster_idx
+                best = same[holder][0] if holder is not None else next((a for a in rows if rep_key(a) < rep_key(b)), None)
+                if best is not None:
+                    contained[b.cluster_id] = best.cluster_idx
     return contained
 
 
@@ -1088,6 +1086,7 @@ def run(
 
     # Analyze each cluster.
     results: List[PseudoResult] = []
+    node_pairs: Dict[Tuple[str, str], frozenset] = {}   # an exon is in many rows: its pairs are made once
 
     for cid, cinfo in sorted(clusters.items()):
         if cid in dead_end_cids:
@@ -1100,6 +1099,11 @@ def run(
                 continue
             scaffold, start, end, strand, _family = gff_nodes[node_name]
             msa_entry = family_node_seqs.get(node_name)
+            pairs = node_pairs.get((cinfo.family, node_name))
+            if pairs is None:
+                # the sequence is ungapped in ascending-column order
+                pairs = frozenset(col * 256 + res for col, res in zip(sorted(msa_entry[1]), msa_entry[2].encode())) if msa_entry else frozenset()
+                node_pairs[(cinfo.family, node_name)] = pairs
 
             node_infos.append(NodeInfo(
                 name=node_name,
@@ -1108,7 +1112,7 @@ def run(
                 end=end,
                 strand=strand,
                 covered_cols=msa_entry[1] if msa_entry else frozenset(),
-                aa_seq=msa_entry[2] if msa_entry else "",
+                seq_pairs=pairs,
             ))
 
         if not node_infos:
