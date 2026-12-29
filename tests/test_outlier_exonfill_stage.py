@@ -92,3 +92,19 @@ def test_references_are_handed_over_without_gaps(tmp_path):
     dest = tmp_path / "refs"
     exonfill_stage._write_refs([("g1", ["--MKL-V*", "..KLVW", "mst-"]), ("g2", ["-KLV"])], str(dest))
     assert dest.read_text() == "g1\tMKLV\ng1\tKLVW\ng1\tMST\ng2\tKLV\n"
+
+
+def test_an_n_terminal_row_with_nested_exons_is_flagged_nested(tmp_path):
+    resolve, aa = tmp_path / "resolve", tmp_path / "aa"
+    resolve.mkdir(); aa.mkdir()
+    (resolve / "g_coords.gff").write_text("".join(
+        f"s\t.\texon\t{a}\t{b}\t.\t+\t.\tName={n}\n" for n, a, b in (("a", 100, 150), ("b", 300, 350), ("c", 600, 650))))
+    (resolve / "resolve_clusters.csv").write_text(
+        "gene,cluster_index,nodes_in_cluster,isoform_type,nested_imx\n"
+        "g.aa.fa,1,a; c,,\ng.aa.fa,1_1,b; c,N-terminal,b\ng.aa.fa,1_2,b; c,N-terminal,\n")
+    (aa / "g.aa.fa").write_text(">ref|x|y.\n" + "M" * 30 + "\n>g|1|x|a\n" + "M" * 10 + "-" * 20 + "\n"
+                                ">g|1|x|b\n" + "-" * 10 + "M" * 10 + "-" * 10 + "\n>g|1|x|c\n" + "-" * 20 + "M" * 10 + "\n")
+    out = tmp_path / "chains.tsv"
+    exonfill_stage._write_chains(str(resolve), str(aa), {"g": list(range(30))}, str(out))
+    flags = {f[1]: (f[7] if len(f) > 7 else "") for f in (l.split("\t") for l in out.read_text().splitlines()) if f[0] == "G"}
+    assert flags == {"g#1": "", "g#1_1": "nested", "g#1_2": "flank_only"}

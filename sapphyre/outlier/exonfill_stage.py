@@ -163,13 +163,15 @@ def _write_chains(resolve, aa_dir, cols, out):
     cpath = os.path.join(resolve, "resolve_clusters.csv")
     for r in (csv.DictReader(open(cpath)) if os.path.exists(cpath) else []):
         nodes = [n.strip() for n in r["nodes_in_cluster"].split(";") if n.strip()]
-        clusters.setdefault(r["gene"].split(".aa.fa")[0], []).append((r["cluster_index"], nodes, r.get("isoform_type", "")))
+        # an N-terminal row with exons of its own inside its start block (nested_imx) searches its own gaps
+        clusters.setdefault(r["gene"].split(".aa.fa")[0], []).append(
+            (r["cluster_index"], nodes, r.get("isoform_type", ""), bool((r.get("nested_imx") or "").strip())))
     files = {fn.split(".aa.fa")[0]: fn for fn in os.listdir(aa_dir)}
     n_chains = 0
     scaffolds = set()
     rows = {}  # chain id -> (gene, cluster_index)
     with open(out, "w") as o:
-        o.write("# G gene model scaffold strand k_lo k_hi [flank_only|passive|imx]\n# E gene start end k1 k2 [codon]\n")
+        o.write("# G gene model scaffold strand k_lo k_hi [flank_only|nested|passive|imx]\n# E gene start end k1 k2 [codon]\n")
         for gene, c in sorted(cols.items()):
             if gene not in files:
                 continue
@@ -200,7 +202,7 @@ def _write_chains(resolve, aa_dir, cols, out):
                 return f"E\t{gid}\t{a}\t{b}\t{k1}\t{k2}{codon}\n"
 
             used = set()
-            for ck, nodes, iso in clusters.get(gene, []):
+            for ck, nodes, iso, nested in clusters.get(gene, []):
                 groups = {}
                 for n in nodes:
                     if n in gff and n in span and nodes_of(n):
@@ -208,7 +210,7 @@ def _write_chains(resolve, aa_dir, cols, out):
                         used.add(n)
                 for gi, ((sc, st), ns) in enumerate(sorted(groups.items())):
                     gid = f"{gene}#{ck}" + (f"@{gi}" if len(groups) > 1 else "")
-                    flag = "\tflank_only" if iso == "N-terminal" else "\timx" if iso == "IMX" else ""
+                    flag = ("\tnested" if nested else "\tflank_only") if iso == "N-terminal" else "\timx" if iso == "IMX" else ""
                     o.write(f"G\t{gid}\t{gene}\t{sc}\t{st}\t{klo}\t{khi}{flag}\n")
                     rows[gid] = (gene, ck)
                     for n in ns:
