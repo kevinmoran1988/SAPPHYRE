@@ -18,6 +18,7 @@ from .utils.common import is_genome_by_flag, log_worker_errors, run_root, expand
 from .utils.checkpoint import FlatFolder, ensure_available, seal
 
 from .utils.core import log_step, logerr, logv, reset_elapsed
+from .utils.isoform_shape import shape as isoform_shape
 from .utils.parsers import make_nt_name, parse_fasta, write_fasta
 
 IUPAC_COMBINATIONS = {
@@ -1468,10 +1469,28 @@ def do_folder(input_folder, args):
                     else:
                         continue
                     _node_off[_q[8].split("Name=")[1].split(";")[0]] = (_a, _b, _q[6], _off)
+        # each alternative typed by its outermost difference from its BASE in genome order, with the start block it
+        # begins on and the records it varies inside that block, on the rows as they now stand
+        shapes, by_locus = {}, defaultdict(list)
+        for line in this_cluster_csv:
+            f = line.split(",")
+            if len(f) > 7:
+                by_locus[(f[0].split(".")[0], f[1].split("_", 1)[0])].append(
+                    (f[1], [n.strip() for n in f[5].split("; ") if n.strip()], f[7].strip()))
+
+        def _place(n):
+            g = gff_data.get(n) or gff_data.get(n.replace("&&", "%26%26"))
+            return None if g is None else (g[0], g[1], g[3])
+        for (g_name, b_idx), rows in by_locus.items():
+            b_row = [r for r in rows if r[0] == b_idx]
+            alts = [r for r in rows if r[0] != b_idx and r[2] in ("IMX", "N-terminal", "C-terminal")]
+            if b_row and alts:
+                for k, v in isoform_shape(b_row[:1] + alts, _place).items():
+                    shapes[(g_name, k)] = v
         with open(csv_log_output, "w", newline="\r\n") as csv_fp:
             csv_fp.write(
                 "gene,cluster_index,total_nodes_in_cluster,cluster_coverage,"
-                "ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group,contained_in,splice_flags\n"
+                "ambiguous_fraction,nodes_in_cluster,sequence,cluster_gff_start,cluster_gff_end,pseudogenic,isoform_type,Asymmetric,module_aa_positions,multi_exon,pass2_group,contained_in,splice_flags,start_block,nested_imx\n"
             )
             for line in this_cluster_csv:
                 as_fields = line.split(",")
@@ -1489,6 +1508,7 @@ def do_folder(input_folder, args):
                 cluster_name = f"{gene}_clus_{cluster_index}"
 
                 isoform_type = as_fields[7].strip() if len(as_fields) > 7 else ""
+                isoform_type, start_block, nested_imx = shapes.get((gene, cluster_index), (isoform_type, "", ""))
                 pseudo_tag = as_fields[6].strip() if len(as_fields) > 6 else ""
                 # Resolve both by header-derived index (set above): blank when
                 # the input type doesn't carry that column.
@@ -1524,7 +1544,7 @@ def do_folder(input_folder, args):
                         this_parent = this_parent or gff_parent
                         lowest_start = gff_start if lowest_start is None else min(lowest_start, gff_start)
                         highest_end = gff_end if highest_end is None else max(highest_end, gff_end)
-                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags}\n")
+                    csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags},{start_block},{nested_imx}\n")
                     continue
 
                 lowest_start = highest_end = None
@@ -1585,7 +1605,7 @@ def do_folder(input_folder, args):
                         ))
                         _done += _b - _a + 1
 
-                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags}\n")
+                csv_fp.write(f"{base_line},{this_parent},{lowest_start},{highest_end},{pseudo_tag},{isoform_type},{asymmetric},{module_field},{multi_exon},{pass2_group},{contained_in},{splice_flags},{start_block},{nested_imx}\n")
 
     # Emit unclustered nodes as pseudogenic_exon fragments
     if gff_data and resolve_clusters:

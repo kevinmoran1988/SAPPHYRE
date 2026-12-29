@@ -1673,7 +1673,7 @@ def _drop_double_reads(out, head, rows, changes=None):
                 if "isoform_type" in idx:
                     body[holder][idx["isoform_type"]] = body[i][idx["isoform_type"]]
         if len(live) == 1 and len(members) > 1 and any(i in drop for i in members):
-            for k in ("isoform_type", "pass2_group", "group_primary"):
+            for k in ("isoform_type", "pass2_group", "group_primary", "start_block", "nested_imx"):
                 if k in idx:
                     body[live[0]][idx[k]] = ""
     return [",".join(f) for i, f in enumerate(body) if i not in drop], len(drop)
@@ -1803,7 +1803,7 @@ def _join_split_rows(out, head, rows, moved, changes=None):
             body[i][idx["nodes_in_cluster"]] = "; ".join(toks[i])
             body[i][idx["total_nodes_in_cluster"]] = str(len(toks[i]))
         if len(live) == 1 and (merged_into or dropped_here):
-            for k in ("isoform_type", "pass2_group", "group_primary"):
+            for k in ("isoform_type", "pass2_group", "group_primary", "start_block", "nested_imx"):
                 if k in idx:
                     body[live[0]][idx[k]] = ""
     return [",".join(f) for i, f in enumerate(body) if i not in drop], merged_n, len(drop) - merged_n

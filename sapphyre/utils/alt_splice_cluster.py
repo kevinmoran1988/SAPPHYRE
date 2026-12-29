@@ -18,6 +18,7 @@ from collections import Counter, defaultdict, namedtuple
 
 import numpy as np
 
+from .isoform_shape import shape
 from .read_through import read_through
 from .selection import compare_codons, has_stop
 from .directional_cluster import (
@@ -1425,6 +1426,26 @@ def _renumber_isoforms(isoforms, node_to_rec):
     return isoforms
 
 
+def _shape_rows(isoforms, node_to_rec):
+    """Type each alternative by its outermost difference from its BASE in genome order, and record the start block it
+    begins on and the records it varies inside that block (isoform_shape.shape). A label set against a host or a
+    fragment that is no longer the row's BASE is replaced here."""
+    def pos(n):
+        r = _resolve_node(node_to_rec, n)
+        return None if r is None or r.genomic_start is None else (r.parent, r.genomic_start, r.strand)
+    by = {}
+    for iso in isoforms:
+        by.setdefault(iso.cluster_index, []).append(iso)
+    for rows in by.values():
+        base = next((i for i in rows if i.isoform_suffix is None), None)
+        alts = [i for i in rows if i.isoform_suffix is not None and i.label in ("IMX", "N-terminal", "C-terminal")]
+        if base is None or not alts:
+            continue
+        got = shape([(id(base), base.nodes, base.label)] + [(id(i), i.nodes, i.label) for i in alts], pos)
+        for i in alts:
+            i.label, i.start_block, i.nested_imx = got[id(i)]
+
+
 def _assign_pass2_groups(isoforms):
     """Number the Pass-2 folds within each final cluster.
 
@@ -1563,6 +1584,7 @@ def cluster_ids(
     _label_base_isoforms(all_isoforms)
     _renumber_isoforms(all_isoforms, node_to_rec)
     _assign_pass2_groups(all_isoforms)
+    _shape_rows(all_isoforms, node_to_rec)
 
     _log("[%s] PASS2 alt_splice=%d merged_out=%d",
          gene, len(alt_results), len(merged_indices))

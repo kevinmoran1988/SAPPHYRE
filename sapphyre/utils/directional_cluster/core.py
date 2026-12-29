@@ -268,6 +268,10 @@ class IsoformRow:
     # Transient: the original Pass-1 cluster a folded isoform came from. Used
     # only to assign pass2_group; never serialized.
     source_cluster: object = field(default=None, compare=False, repr=False)
+    # The alternative start the row begins on (its first own record) and its own records that other rows of that start
+    # vary (isoform_shape.shape): an alternative first exon can carry mutually exclusive exons of its own.
+    start_block: str = ""
+    nested_imx: str = ""
 
     def index_string(self) -> str:
         if self.isoform_suffix is None:
@@ -282,7 +286,7 @@ class IsoformRow:
         amb = "0" if round(self.ambiguous_fraction, 4) == 0 else f"{self.ambiguous_fraction:.4f}"
         return (f"{self.gene},{self.index_string()},{self.count},"
                 f"{cov},{amb},{node_str},"
-                f"{self.pseudo_tag},{self.label},{group},{primary}")
+                f"{self.pseudo_tag},{self.label},{group},{primary},{self.start_block},{self.nested_imx}")
 
 
 @dataclass
